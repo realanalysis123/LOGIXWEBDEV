@@ -14,3 +14,6 @@ __pycache__/
 storage/
 
 *.log
+
+node_modules/
+dist/

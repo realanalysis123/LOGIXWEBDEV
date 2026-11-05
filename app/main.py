@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from app.routers.tutor import kelas_router as router_kelas_tutor
 from app.routers.tutor import router as router_tutor
 from app.db import pool, settings
 from app.tugas import buat_penjadwal
@@ -12,6 +13,9 @@ from app.routers.bukti import router as router_bukti
 from app.routers.admin_bayar import router as router_admin_bayar
 from app.routers.admin_kalender import router as router_admin_kalender
 from app.routers.modul import router as router_modul
+from app.routers.absensi import router as router_absensi
+from app.routers.ulasan import router as router_ulasan
+from app.paket import jumlah_materi_paket
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     pool.open(wait=True, timeout=10)
@@ -33,6 +37,10 @@ app.include_router(router_bukti)
 app.include_router(router_admin_bayar)
 app.include_router(router_admin_kalender)
 app.include_router(router_modul)
+app.include_router(router_absensi)
+app.include_router(router_ulasan)
+app.include_router(router_tutor)
+app.include_router(router_kelas_tutor)
 @app.get("/")
 def cek_koneksi():
     with pool.connection() as conn:
@@ -49,5 +57,14 @@ def daftar_paket():
         sesi = conn.execute(
             "SELECT paket_sesi_id, jumlah_sesi, maks_materi, mode "
             "FROM paket_sesi ORDER BY mode, jumlah_sesi").fetchall()
-    return {"tipe_paket": tipe, "paket_sesi": sesi}
+    return {
+        "tipe_paket": tipe,
+        "paket_sesi": [
+            {
+                **item,
+                "jumlah_materi": jumlah_materi_paket(item["mode"], item["jumlah_sesi"]),
+            }
+            for item in sesi
+        ],
+    }
     

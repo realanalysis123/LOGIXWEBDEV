@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LOGIX Education – Make complex topics simple</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&family=Playfair+Display:ital,wght@0,600;1,700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#F1EFE7; --surface:#FBFAF6; --text:#14194F; --muted:#5A5E85; --line:#D9D5C6;
+  --blue:#1724A4; --orange:#E95A00;
+  --ogi:#1724A4; --integral:#0B4CA8; --radical:#E95A00; --x:#E86B22; --edu:#17406B; --link:#1724A4;
+  box-sizing:border-box; padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){--bg:#0E1238;--surface:#161B4D;--text:#F1EFE7;--muted:#B5B8D9;--line:#2C3280;--ogi:#F1EFE7;--integral:#7FAAFF;--radical:#FF7A2E;--x:#FF8B45;--edu:#B5B8D9;--link:#FFB27F}
+}
+:root[data-theme="dark"]{--bg:#0E1238;--surface:#161B4D;--text:#F1EFE7;--muted:#B5B8D9;--line:#2C3280;--ogi:#F1EFE7;--integral:#7FAAFF;--radical:#FF7A2E;--x:#FF8B45;--edu:#B5B8D9;--link:#FFB27F}
+*,*::before,*::after{box-sizing:inherit}
+html{scroll-padding-top:env(safe-area-inset-top,0px);scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font-family:Outfit,system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
+button{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--radical);outline-offset:3px}
+
+/* Hero */
+.hero{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:40px 20px 56px;gap:8px}
+.stage{perspective:900px;width:min(92vw,780px);position:relative;margin-bottom:102px}
+.atom{position:absolute;z-index:1;top:calc(100% + 16px);right:calc(50% - 33px);width:clamp(42px,8vw,66px);aspect-ratio:1;color:var(--radical);pointer-events:none}
+.atom-orbit{position:absolute;left:0;top:30%;width:100%;height:40%;border:1.5px solid currentColor;border-radius:50%;animation:orbit 3.2s linear infinite}
+.atom-orbit::after{content:"";position:absolute;top:50%;right:-4px;width:7px;aspect-ratio:1;border-radius:50%;background:currentColor;transform:translateY(-50%)}
+.atom-orbit:nth-child(2){animation-duration:4s;animation-direction:reverse;transform:rotate(60deg)}
+.atom-orbit:nth-child(3){animation-duration:4.8s;transform:rotate(-60deg)}
+.atom-nucleus{position:absolute;left:50%;top:50%;width:12%;aspect-ratio:1;border-radius:50%;background:var(--blue);transform:translate(-50%,-50%)}
+@keyframes orbit{to{transform:rotate(360deg)}}
+@media (min-width:1040px){
+  .stage{margin-bottom:0}
+  .atom{top:50%;right:-112px;transform:translateY(-50%)}
+}
+.logo{display:block;width:100%;height:auto;cursor:pointer;transform:rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .18s ease-out;overflow:visible}
+.logo text{font-kerning:normal}
+.t-ogi{font:800 350px Outfit,sans-serif;fill:var(--ogi)}
+.t-x{font:italic 700 370px "Playfair Display",Georgia,serif;fill:var(--x)}
+.t-edu{font:300 52px Outfit,sans-serif;fill:var(--edu)}
+.integral{fill:var(--integral)}
+.radical{fill:none;stroke:var(--radical);stroke-width:52;stroke-linecap:round;stroke-linejoin:round}
+
+/* Hover layer (g) dan animasi layer (elemen dalam) dipisah agar tidak saling menimpa */
+.h{transform-box:fill-box;transform-origin:center;transition:transform .3s cubic-bezier(.3,1.6,.5,1)}
+.logo:hover .h-int{transform:translateY(-10px) rotate(-4deg)}
+.logo:hover .h-rad{transform:translateX(6px)}
+.logo .h-x:hover,.h-x.spin{transform:rotate(-14deg) scale(1.1)}
+.h-x.spin{animation:spin .7s cubic-bezier(.4,0,.2,1)}
+@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+
+.l{opacity:0}
+.play .radical{opacity:1;stroke-dasharray:1;stroke-dashoffset:1;animation:draw 1s .1s cubic-bezier(.6,0,.2,1) forwards}
+.play .integral{animation:pop .6s .75s cubic-bezier(.3,1.4,.5,1) both}
+.play .t-ogi{animation:pop .55s 1.0s cubic-bezier(.3,1.4,.5,1) both}
+.play .t-x{animation:pop .55s 1.2s cubic-bezier(.3,1.4,.5,1) both}
+.play .t-edu{animation:fade .8s 1.5s both}
+.play .l{opacity:1}
+@keyframes draw{to{stroke-dashoffset:0}}
+@keyframes pop{from{opacity:0;transform:translateY(30px) scale(.9)}to{opacity:1;transform:none}}
+@keyframes fade{from{opacity:0}to{opacity:1}}
+.integral,.t-ogi,.t-x,.t-edu{transform-box:fill-box;transform-origin:center bottom}
+
+h1{font-size:clamp(1.7rem,4vw,2.8rem);font-weight:600;letter-spacing:-.015em;line-height:1.15;margin:12px 0 0;max-width:20ch}
+.lead{color:var(--muted);margin:0;max-width:44ch}
+.actions{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;margin-top:16px}
+.btn{font-weight:800;font-size:1.1rem;border-radius:12px;padding:12px 24px;border:0;cursor:pointer;text-decoration:none;display:inline-block}
+.btn.main{background:var(--orange);color:#fff}
+.btn.main:hover{filter:brightness(.94)}
+.btn.ghost{background:transparent;border:1.5px solid var(--line);color:var(--text);font-weight:600;font-size:1rem}
+.btn.ghost:hover{border-color:var(--blue)}
+
+/* Demo */
+.demo{max-width:760px;margin:0 auto;padding:40px 20px 80px}
+.demo h2{font-size:clamp(1.5rem,3vw,2rem);margin:0 0 6px;letter-spacing:-.01em}
+.demo .sub{color:var(--muted);margin:0 0 24px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px}
+.chip{border:1.5px solid var(--line);background:var(--surface);border-radius:999px;padding:8px 18px;cursor:pointer;font-weight:600}
+.chip[aria-selected="true"]{background:var(--blue);border-color:var(--blue);color:#fff}
+.board{background:var(--surface);border:1.5px solid var(--line);border-radius:20px;padding:32px 28px}
+.expr-wrap{min-height:120px;display:flex;flex-direction:column;justify-content:center}
+.expr{font:600 clamp(1.6rem,5vw,2.6rem)/1.2 "Playfair Display",Georgia,serif;position:relative;width:fit-content;max-width:100%;padding-top:14px;overflow-wrap:anywhere}
+.expr::before{content:"";position:absolute;left:0;right:0;top:0;height:6px;border-radius:3px;background:var(--orange);transform:scaleX(0);transform-origin:left;transition:transform .5s cubic-bezier(.6,0,.2,1)}
+.expr.done::before{transform:scaleX(1)}
+.expr.swap{animation:swap .25s ease-out}
+@keyframes swap{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.note{color:var(--muted);margin:14px 0 0;min-height:3em}
+.slider{margin-top:20px}
+.ends{display:flex;justify-content:space-between;font-weight:600;font-size:.95rem;margin-bottom:6px}
+input[type=range]{width:100%;accent-color:var(--orange);height:28px;cursor:pointer}
+.count{text-align:center;color:var(--muted);font-size:.9rem;margin-top:4px}
+footer{text-align:center;color:var(--muted);font-size:.9rem;padding:0 20px 40px}
+.replay{background:none;border:0;color:var(--link);font-weight:600;cursor:pointer;text-decoration:underline;margin-top:4px}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}
+  .atom-orbit{animation:none}
+}
+</style>
+</head>
+<body>
+
+<header class="hero" id="hero">
+  <div class="stage" id="stage">
+    <div class="atom" aria-hidden="true"><span class="atom-orbit"></span><span class="atom-orbit"></span><span class="atom-orbit"></span><span class="atom-nucleus"></span></div>
+    <svg class="logo play" id="logo" viewBox="170 440 1230 620" role="img" aria-label="LOGIX Education">
+      <g class="h h-int"><path class="l integral" d="M540 466C585 462 610 495 598 528C588 552 555 550 546 536C538 522 544 505 530 497C512 490 488 515 468 565C430 660 400 760 365 840C335 910 295 953 250 952C212 951 190 922 199 892C207 868 245 868 254 890C260 906 258 922 272 922C292 920 315 868 340 790C380 680 412 590 444 528C468 488 505 466 540 466Z"/></g>
+      <g class="h h-rad"><path class="radical" pathLength="1" d="M420 828L510 915L625 612L1215 608"/></g>
+      <text class="l t-ogi" x="640" y="860" textLength="445" lengthAdjust="spacingAndGlyphs">ogı</text>
+      <g class="h h-x" id="gx"><text class="l t-x" x="1112" y="858">x</text></g>
+      <text class="l t-edu" x="583" y="1026" textLength="435" lengthAdjust="spacing">education</text>
+    </svg>
+  </div>
+  <button class="replay" id="replay" type="button">Putar ulang animasi logo</button>
+  <h1>Make complex topics simple with LOGIX</h1>
+  <p class="lead">Materi kalkulus, statistika, dan aljabar yang dipecah jadi langkah-langkah pendek.</p>
+  <div class="actions">
+    <a class="btn main" href="#coba">Coba sederhanakan</a>
+    <a class="btn ghost" href="#masuk">Masuk / Daftar</a>
+  </div>
+</header>
+
+<main class="demo" id="coba">
+  <h2>Geser dari rumit ke sederhana</h2>
+  <p class="sub">Pilih topik, lalu geser slider untuk melihat satu soal diselesaikan langkah demi langkah.</p>
+  <div class="chips" role="tablist" aria-label="Topik" id="chips"></div>
+  <div class="board">
+    <div class="expr-wrap"><div class="expr" id="expr" aria-live="polite"></div></div>
+    <p class="note" id="note"></p>
+    <div class="slider">
+      <div class="ends"><span>Rumit</span><span>Sederhana</span></div>
+      <input type="range" id="range" min="0" max="3" value="0" aria-label="Tingkat penyederhanaan">
+      <div class="count" id="count"></div>
+    </div>
+  </div>
+</main>
+<footer>&copy; 2026 LOGIX Education</footer>
+
+<script>
+(function(){
+  var $=function(id){return document.getElementById(id)};
+  var logo=$('logo'), stage=$('stage');
+
+  /* Logo: putar ulang animasi (klik logo atau tombol) */
+  function replay(){
+    logo.classList.remove('play'); void logo.getBoundingClientRect(); logo.classList.add('play');
+  }
+  $('replay').onclick=replay;
+  logo.addEventListener('click',function(e){
+    if(e.target.closest('#gx')){var g=$('gx');g.classList.remove('spin');void g.getBoundingClientRect();g.classList.add('spin');return}
+    replay();
+  });
+
+  /* Logo: miring mengikuti kursor */
+  var reduce=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(!reduce){
+    stage.addEventListener('pointermove',function(e){
+      var r=stage.getBoundingClientRect(),
+          px=(e.clientX-r.left)/r.width-.5, py=(e.clientY-r.top)/r.height-.5;
+      logo.style.setProperty('--ry',(px*10).toFixed(2)+'deg');
+      logo.style.setProperty('--rx',(-py*10).toFixed(2)+'deg');
+    });
+    stage.addEventListener('pointerleave',function(){
+      logo.style.setProperty('--ry','0deg'); logo.style.setProperty('--rx','0deg');
+    });
+  }
+
+  /* Demo penyederhanaan */
+  var topics={
+    'Kalkulus':[
+      ['∫ (6x² + 4x) dx','Integral polinomial: kerjakan suku demi suku.'],
+      ['∫ 6x² dx + ∫ 4x dx','Pisahkan menjadi dua integral.'],
+      ['6·x³/3 + 4·x²/2 + C','Naikkan pangkat, lalu bagi dengan pangkat yang baru.'],
+      ['2x³ + 2x² + C','Sederhanakan koefisiennya. Selesai.']
+    ],
+    'Aljabar':[
+      ['(x² − 9) / (x − 3)','Pembilangnya tampak rumit.'],
+      ['(x − 3)(x + 3) / (x − 3)','Faktorkan selisih dua kuadrat.'],
+      ['x + 3','Coret (x − 3) di atas dan di bawah, dengan syarat x ≠ 3.']
+    ],
+    'Statistika':[
+      ['z = (x − μ) / σ','Rumus standarisasi. Diketahui x = 75, μ = 70, σ = 5.'],
+      ['z = (75 − 70) / 5','Masukkan nilai yang diketahui.'],
+      ['z = 5 / 5','Kurangkan pembilang.'],
+      ['z = 1','Nilai 75 berada 1 simpangan baku di atas rata-rata.']
+    ]
+  };
+  var names=Object.keys(topics), cur=names[0], range=$('range');
+
+  function render(swap){
+    var steps=topics[cur], i=+range.value, s=steps[i], ex=$('expr');
+    ex.textContent=s[0]; $('note').textContent=s[1];
+    $('count').textContent='Langkah '+(i+1)+' dari '+steps.length;
+    ex.classList.toggle('done',i===steps.length-1);
+    if(swap){ex.classList.remove('swap');void ex.offsetWidth;ex.classList.add('swap')}
+  }
+  function setTopic(n){
+    cur=n; range.max=topics[n].length-1; range.value=0;
+    document.querySelectorAll('.chip').forEach(function(c){c.setAttribute('aria-selected',String(c.textContent===n))});
+    render(true);
+  }
+  names.forEach(function(n){
+    var b=document.createElement('button');
+    b.type='button'; b.className='chip'; b.setAttribute('role','tab'); b.textContent=n;
+    b.onclick=function(){setTopic(n)}; $('chips').appendChild(b);
+  });
+  var last=0;
+  range.addEventListener('input',function(){render(+range.value!==last);last=+range.value});
+  setTopic(cur);
+})();
+</script>
+</body>
+</html>

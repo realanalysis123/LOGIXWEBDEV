@@ -46,7 +46,7 @@ def buat_pesan(kepada: str, cc: str | None, subjek: str, isi: str) -> EmailMessa
     if cc:
         msg["Cc"] = cc
     msg["Subject"] = subjek
-    msg.set_content(isi)
+    msg.set_content(isi, charset="utf-8")
     return msg
 
 
