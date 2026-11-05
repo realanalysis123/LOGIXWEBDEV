@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+psycopg[binary,pool]
+pydantic-settings
+PyJWT
+bcrypt
+APScheduler
+python-dotenv
+python-multipart
