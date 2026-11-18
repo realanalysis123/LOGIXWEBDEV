@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://logixwebdev-ibrh.vercel.app/:path*"
+      "destination": "https://screenshots-imagine-revenue-extend.trycloudflare.com/:path*"
     },
     {
       "source": "/media/:path*",
-      "destination": "https://logixwebdev-ibrh.vercel.app/media/:path*"
+      "destination": "https://screenshots-imagine-revenue-extend.trycloudflare.com/media/:path*"
     }
   ]
 }
