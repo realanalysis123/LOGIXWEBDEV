@@ -37,10 +37,9 @@ def _object_url(relative_path: str) -> str:
 
 def _auth_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
     token = storage_settings.supabase_service_role_key.strip()
-    headers = {
-        "apikey": token,
-        "Authorization": f"Bearer {token}",
-    }
+    headers = {"apikey": token}
+    if not token.startswith("sb_"):
+        headers["Authorization"] = f"Bearer {token}"
     if extra:
         headers.update(extra)
     return headers
