@@ -1,6 +1,7 @@
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from app.routers.tutor import kelas_router as router_kelas_tutor
 from app.routers.tutor import router as router_tutor
@@ -33,6 +34,20 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 app = FastAPI(title="LOGIX API", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://logix.web.id",
+        "https://www.logix.web.id",
+        "https://logixwebdev.vercel.app",
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_origin_regex=r"https://.*\.vercel\.app",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 app.mount(
     "/media/tutor-photos",
     StaticFiles(directory=PHOTO_FOLDER, check_dir=False),

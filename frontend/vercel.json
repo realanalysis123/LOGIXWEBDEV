@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://ciao-warranties-ticket-languages.trycloudflare.com/:path*"
+    },
+    {
+      "source": "/media/:path*",
+      "destination": "https://ciao-warranties-ticket-languages.trycloudflare.com/media/:path*"
+    }
+  ]
+}
