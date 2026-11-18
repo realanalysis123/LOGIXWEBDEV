@@ -14037,8 +14037,9 @@ body {
 }
 
 .page-shell-dashboard .account-profile-panel {
-  max-width: 640px;
-  padding: 28px 30px;
+  max-width: 100%;
+  width: 100%;
+  padding: 32px 36px;
 }
 
 .page-shell-dashboard .customer-profile-dialog {
@@ -14199,6 +14200,14 @@ body {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+.payment-status-pill::before,
+.status-dot,
+.payment-status-badge .status-dot {
+  display: none !important;
+  content: none !important;
+}
+
 
 
 

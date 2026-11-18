@@ -488,10 +488,14 @@ const REGISTRATION_STATUS_LABELS: Record<string, string> = {
 };
 const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
   hadir: "Present",
-  izin: "Excused",
-  sakit: "Sick leave",
+  izin: "Absent",
+  sakit: "Absent",
   alpa: "Absent",
 };
+const ATTENDANCE_SELECT_OPTIONS: { value: "hadir" | "alpa"; label: string }[] = [
+  { value: "hadir", label: "Present" },
+  { value: "alpa", label: "Absent" },
+];
 
 function formatDate(date: Date) {
   const year = date.getFullYear();
@@ -1119,6 +1123,17 @@ function App() {
 
     return () => controller.abort();
   }, [user, workspace]);
+
+  useEffect(() => {
+    if (!user) return;
+    setProfileForm({
+      nama: user.nama ?? "",
+      nim: user.nim ?? "",
+      prodi: user.prodi ?? "",
+      email: user.email ?? "",
+      no_hp: user.no_hp ?? "",
+    });
+  }, [user]);
 
   useEffect(() => {
     const customer = Boolean(user && !user.is_admin && !user.is_tutor);
@@ -3194,7 +3209,6 @@ function App() {
                           required
                           minLength={1}
                           maxLength={15}
-                          disabled={user.is_tutor}
                           value={profileForm.nim}
                           onChange={(event) => setProfileForm((current) => ({ ...current, nim: event.target.value }))}
                         />
@@ -3221,16 +3235,18 @@ function App() {
                           onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))}
                         />
                       </label>
-                      <label>
-                        Nomor HP / WhatsApp
-                        <input
-                          type="tel"
-                          maxLength={25}
-                          placeholder="08xxxxxxxxxx"
-                          value={profileForm.no_hp}
-                          onChange={(event) => setProfileForm((current) => ({ ...current, no_hp: event.target.value }))}
-                        />
-                      </label>
+                      {(!user.is_tutor || user.is_admin) && (
+                        <label>
+                          Nomor HP / WhatsApp
+                          <input
+                            type="tel"
+                            maxLength={25}
+                            placeholder="08xxxxxxxxxx"
+                            value={profileForm.no_hp}
+                            onChange={(event) => setProfileForm((current) => ({ ...current, no_hp: event.target.value }))}
+                          />
+                        </label>
+                      )}
                       {profileNotice && <p className="form-message success" role="status">{profileNotice}</p>}
                       {profileError && <p className="form-message error" role="alert">{profileError}</p>}
                       <div className="customer-profile-actions">
@@ -3246,7 +3262,78 @@ function App() {
                   </div>
                 </section>
               ) : workspace === "tutor-profiles" ? (
-                <TutorProfiles isAdmin={user.is_admin} isTutor={user.is_tutor} />
+                <>
+                  {!user.is_admin && (
+                    <section className="catalog-section account-profile-page" aria-labelledby="tutor-account-profile-title">
+                      <div className="catalog-section-heading">
+                        <div>
+                          <span className="section-kicker">ACCOUNT SETTINGS · PERSONAL DETAILS</span>
+                          <h2 id="tutor-account-profile-title">Edit your account details</h2>
+                        </div>
+                      </div>
+                      <div className="course-table-panel account-profile-panel">
+                        <form className="customer-profile-form" onSubmit={(event) => void submitProfileUpdate(event)}>
+                          <label>
+                            Nama Lengkap
+                            <input
+                              type="text"
+                              required
+                              minLength={1}
+                              maxLength={100}
+                              value={profileForm.nama}
+                              onChange={(event) => setProfileForm((current) => ({ ...current, nama: event.target.value }))}
+                            />
+                          </label>
+                          <label>
+                            NIM
+                            <input
+                              type="text"
+                              required
+                              minLength={1}
+                              maxLength={15}
+                              value={profileForm.nim}
+                              onChange={(event) => setProfileForm((current) => ({ ...current, nim: event.target.value }))}
+                            />
+                          </label>
+                          <label>
+                            Program Studi (Prodi)
+                            <input
+                              type="text"
+                              required
+                              minLength={1}
+                              maxLength={100}
+                              value={profileForm.prodi}
+                              onChange={(event) => setProfileForm((current) => ({ ...current, prodi: event.target.value }))}
+                            />
+                          </label>
+                          <label>
+                            Email
+                            <input
+                              type="email"
+                              required
+                              minLength={5}
+                              maxLength={100}
+                              value={profileForm.email}
+                              onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))}
+                            />
+                          </label>
+                          {profileNotice && <p className="form-message success" role="status">{profileNotice}</p>}
+                          {profileError && <p className="form-message error" role="alert">{profileError}</p>}
+                          <div className="customer-profile-actions">
+                            <button
+                              type="submit"
+                              className="button-primary"
+                              disabled={profileSaving}
+                            >
+                              {profileSaving ? "Menyimpan..." : "Simpan Perubahan"}
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    </section>
+                  )}
+                  <TutorProfiles isAdmin={user.is_admin} isTutor={user.is_tutor} />
+                </>
               ) : workspace === "booking" && !user.is_admin && !user.is_tutor ? (
                 <>
               <nav className="flow-progress" aria-label="Registration steps">
@@ -5244,7 +5331,7 @@ function App() {
                                 {session.peserta.map((participant) => (
                                   <div className="attendance-customer-participant" key={participant.nim}>
                                     <strong>{participant.nama}</strong>
-                                    <span className={`attendance-status attendance-status-${participant.status ?? "pending"}`}>
+                                    <span className={`attendance-status attendance-status-${participant.status === "hadir" ? "hadir" : participant.status ? "alpa" : "pending"}`}>
                                       {participant.status
                                         ? ATTENDANCE_STATUS_LABELS[participant.status]
                                         : "Not recorded"}
@@ -5380,7 +5467,13 @@ function App() {
                           <div className="attendance-participant-list">
                             {session.peserta.map((participant) => {
                               const key = `${session.jadwal_id}:${participant.nim}`;
-                              const status = attendanceEdits[key] ?? participant.status ?? "";
+                              const normalizedParticipantStatus: AttendanceStatus | "" =
+                                participant.status === "hadir"
+                                  ? "hadir"
+                                  : participant.status
+                                    ? "alpa"
+                                    : "";
+                              const status = attendanceEdits[key] ?? normalizedParticipantStatus;
                               return (
                                 <div className="attendance-participant-row" key={participant.nim}>
                                   <div className="attendance-participant-name">
@@ -5401,14 +5494,14 @@ function App() {
                                       }}
                                     >
                                       <option value="">Choose a status</option>
-                                      {(Object.keys(ATTENDANCE_STATUS_LABELS) as AttendanceStatus[]).map((value) => (
-                                        <option value={value} key={value}>{ATTENDANCE_STATUS_LABELS[value]}</option>
+                                      {ATTENDANCE_SELECT_OPTIONS.map((option) => (
+                                        <option value={option.value} key={option.value}>{option.label}</option>
                                       ))}
                                     </select>
                                     <button
                                       className="button-secondary"
                                       type="button"
-                                      disabled={!status || status === participant.status || attendanceActionBusy !== null}
+                                      disabled={!status || status === normalizedParticipantStatus || attendanceActionBusy !== null}
                                       onClick={() => void saveAttendance(session.jadwal_id, participant.nim)}
                                     >
                                       {attendanceActionBusy === key ? "Saving..." : "Save"}
