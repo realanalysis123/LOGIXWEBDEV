@@ -189,19 +189,13 @@ export function ReferenceLandingPage({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openFaqIndices, setOpenFaqIndices] = useState<number[]>([0]);
 
-  const slides: TestimonialSlide[] =
-    publicReviews.length > 0
-      ? [
-          ...publicReviews.map((rev, i) => ({
-            quote: rev.ulasan,
-            name: rev.nama_tampilan || "LOGIX Student",
-            meta: "Verified LOGIX Learner",
-            avatar: DEFAULT_TESTIMONIALS[i % DEFAULT_TESTIMONIALS.length].avatar,
-            rating: rev.star_rating,
-          })),
-          ...DEFAULT_TESTIMONIALS,
-        ].slice(0, 6)
-      : DEFAULT_TESTIMONIALS;
+  const slides: TestimonialSlide[] = publicReviews.map((rev, i) => ({
+    quote: rev.ulasan,
+    name: rev.nama_tampilan || "LOGIX Student",
+    meta: "Verified LOGIX Learner",
+    avatar: DEFAULT_TESTIMONIALS[i % DEFAULT_TESTIMONIALS.length].avatar,
+    rating: rev.star_rating,
+  }));
 
   useEffect(() => {
     const container = rootRef.current;

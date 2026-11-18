@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://collectibles-watt-hull-bizrate.trycloudflare.com/:path*"
+      "destination": "https://speaker-workers-convention-leonard.trycloudflare.com/:path*"
     },
     {
       "source": "/media/:path*",
-      "destination": "https://collectibles-watt-hull-bizrate.trycloudflare.com/media/:path*"
+      "destination": "https://speaker-workers-convention-leonard.trycloudflare.com/media/:path*"
     }
   ]
 }

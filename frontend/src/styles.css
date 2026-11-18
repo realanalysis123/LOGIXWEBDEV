@@ -14031,6 +14031,16 @@ body {
   background: #1D4ED8 !important;
 }
 
+.sidebar-profile-button.active {
+  background: rgba(241, 239, 231, 0.22) !important;
+  border-color: #E95A00 !important;
+}
+
+.page-shell-dashboard .account-profile-panel {
+  max-width: 640px;
+  padding: 28px 30px;
+}
+
 .page-shell-dashboard .customer-profile-dialog {
   width: min(480px, calc(100vw - 32px));
   max-height: calc(100dvh - 48px);

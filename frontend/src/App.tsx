@@ -715,7 +715,6 @@ function App() {
   const [adminReviewNotes, setAdminReviewNotes] = useState<Record<number, string>>({});
   const [adminReviewEdits, setAdminReviewEdits] = useState<Record<number, AdminReviewEdit>>({});
   const [adminReviewCreateBusy, setAdminReviewCreateBusy] = useState(false);
-  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
   const [profileForm, setProfileForm] = useState({
     nama: "",
     nim: "",
@@ -1177,7 +1176,7 @@ function App() {
   useEffect(() => {
     const controller = new AbortController();
     setPublicReviewsError("");
-    apiRequest<PublicReview[]>("/ulasan", { signal: controller.signal })
+    apiRequest<PublicReview[]>("/ulasan", { signal: controller.signal, cache: "no-store" })
       .then((reviews) => {
         setPublicReviews(reviews);
         cachePublicReviews(reviews);
@@ -1193,7 +1192,7 @@ function App() {
         if (!controller.signal.aborted) setPublicReviewsLoading(false);
       });
     return () => controller.abort();
-  }, []);
+  }, [user, showAuthCard]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -2628,6 +2627,16 @@ function App() {
     }
   }
 
+  async function refreshPublicReviews() {
+    try {
+      const reviews = await apiRequest<PublicReview[]>("/ulasan", { cache: "no-store" });
+      setPublicReviews(reviews);
+      cachePublicReviews(reviews);
+    } catch {
+      // ignore background refresh error
+    }
+  }
+
   async function moderateReview(ulasanId: number, status: "diterima" | "ditolak") {
     const token = sessionStorage.getItem("logix_access_token");
     if (!token) {
@@ -2658,6 +2667,7 @@ function App() {
       } else {
         setAdminReviews((current) => current.filter((review) => review.ulasan_id !== ulasanId));
       }
+      await refreshPublicReviews();
       setAdminReviewNotice(status === "diterima"
         ? "Review approved and published."
         : "Review rejected.");
@@ -2738,6 +2748,7 @@ function App() {
         delete next[ulasanId];
         return next;
       });
+      await refreshPublicReviews();
       setAdminReviewNotice("The name and review were saved successfully.");
     } catch (requestError) {
       setAdminReviewActionError(
@@ -2749,7 +2760,6 @@ function App() {
   }
 
   async function deleteAdminReview(ulasanId: number) {
-    if (!window.confirm("Delete this review permanently?")) return;
     const token = sessionStorage.getItem("logix_access_token");
     if (!token) {
       setAdminReviewActionError("Your session has expired. Please sign in again.");
@@ -2773,6 +2783,7 @@ function App() {
         cachePublicReviews(next);
         return next;
       });
+      await refreshPublicReviews();
       setAdminReviewEdits((current) => {
         const next = { ...current };
         delete next[ulasanId];
@@ -2783,7 +2794,7 @@ function App() {
         delete next[ulasanId];
         return next;
       });
-      setAdminReviewNotice("Review deleted permanently.");
+      setAdminReviewNotice("Review deleted permanently from database.");
     } catch (requestError) {
       setAdminReviewActionError(
         requestError instanceof Error ? requestError.message : "Unable to delete this review.",
@@ -2804,7 +2815,7 @@ function App() {
     });
     setProfileError("");
     setProfileNotice("");
-    setProfileDialogOpen(true);
+    navigateWorkspace("account-profile");
   }
 
   async function submitProfileUpdate(event: FormEvent<HTMLFormElement>) {
@@ -3071,6 +3082,8 @@ function App() {
                   ? "Referral & discount codes."
                         : workspace === "tutor-profiles"
                           ? user.is_admin ? "Tutor profile management." : "Your tutor profile."
+                        : workspace === "account-profile"
+                          ? "Your profile."
                         : step < 7
                   ? "Plan your learning."
                   : "Your registration is ready.";
@@ -3102,6 +3115,8 @@ function App() {
                   ? user.is_admin
                     ? "View and update a tutor's public profile."
                     : "Keep your tutor introduction and achievements up to date."
+                : workspace === "account-profile"
+                  ? "Update your personal details, student ID (NIM), study program, email, and WhatsApp number."
                 : `Welcome, ${user.nama}. Complete each step to arrange your learning sessions.`;
 
   return (
@@ -3151,7 +3166,86 @@ function App() {
         <div className="auth-layout catalog-layout">
           <section className="catalog-panel" aria-labelledby="catalog-title">
             <div className="catalog-content">
-              {workspace === "tutor-profiles" ? (
+              {workspace === "account-profile" ? (
+                <section className="catalog-section account-profile-page" aria-labelledby="account-profile-title">
+                  <div className="catalog-section-heading">
+                    <div>
+                      <span className="section-kicker">ACCOUNT SETTINGS · PERSONAL DETAILS</span>
+                      <h2 id="account-profile-title">Edit your profile</h2>
+                    </div>
+                  </div>
+                  <div className="course-table-panel account-profile-panel">
+                    <form className="customer-profile-form" onSubmit={(event) => void submitProfileUpdate(event)}>
+                      <label>
+                        Nama Lengkap
+                        <input
+                          type="text"
+                          required
+                          minLength={1}
+                          maxLength={100}
+                          value={profileForm.nama}
+                          onChange={(event) => setProfileForm((current) => ({ ...current, nama: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        NIM
+                        <input
+                          type="text"
+                          required
+                          minLength={1}
+                          maxLength={15}
+                          disabled={user.is_tutor}
+                          value={profileForm.nim}
+                          onChange={(event) => setProfileForm((current) => ({ ...current, nim: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        Program Studi (Prodi)
+                        <input
+                          type="text"
+                          required
+                          minLength={1}
+                          maxLength={100}
+                          value={profileForm.prodi}
+                          onChange={(event) => setProfileForm((current) => ({ ...current, prodi: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        Email
+                        <input
+                          type="email"
+                          required
+                          minLength={5}
+                          maxLength={100}
+                          value={profileForm.email}
+                          onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))}
+                        />
+                      </label>
+                      <label>
+                        Nomor HP / WhatsApp
+                        <input
+                          type="tel"
+                          maxLength={25}
+                          placeholder="08xxxxxxxxxx"
+                          value={profileForm.no_hp}
+                          onChange={(event) => setProfileForm((current) => ({ ...current, no_hp: event.target.value }))}
+                        />
+                      </label>
+                      {profileNotice && <p className="form-message success" role="status">{profileNotice}</p>}
+                      {profileError && <p className="form-message error" role="alert">{profileError}</p>}
+                      <div className="customer-profile-actions">
+                        <button
+                          type="submit"
+                          className="button-primary"
+                          disabled={profileSaving}
+                        >
+                          {profileSaving ? "Menyimpan..." : "Simpan Perubahan"}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                </section>
+              ) : workspace === "tutor-profiles" ? (
                 <TutorProfiles isAdmin={user.is_admin} isTutor={user.is_tutor} />
               ) : workspace === "booking" && !user.is_admin && !user.is_tutor ? (
                 <>
@@ -6302,6 +6396,14 @@ function App() {
                         >
                           {formatDateTime(review.tanggal_ulasan)}
                         </time>
+                        <button
+                          className="customer-cancel-button"
+                          type="button"
+                          disabled={adminReviewActionId !== null}
+                          onClick={() => void deleteAdminReview(review.ulasan_id)}
+                        >
+                          {adminReviewActionId === review.ulasan_id ? "Deleting..." : "Delete review"}
+                        </button>
                       </article>
                     ))}
                   </div>
@@ -6319,112 +6421,6 @@ function App() {
             isAdmin={Boolean(user?.is_admin)}
             onClose={() => setSelectedTutorProfile(null)}
           />
-        )}
-        {profileDialogOpen && user && (
-          <div
-            className="tutor-profile-backdrop"
-            role="presentation"
-            onClick={() => setProfileDialogOpen(false)}
-          >
-            <section
-              className="tutor-profile-dialog customer-profile-dialog"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="customer-profile-dialog-title"
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className="customer-profile-dialog-head">
-                <div>
-                  <span className="section-kicker">ACCOUNT SETTINGS</span>
-                  <h2 id="customer-profile-dialog-title">Edit Profile</h2>
-                </div>
-                <button
-                  type="button"
-                  className="tutor-profile-close"
-                  aria-label="Close profile dialog"
-                  onClick={() => setProfileDialogOpen(false)}
-                >
-                  ×
-                </button>
-              </div>
-              <form className="customer-profile-form" onSubmit={(event) => void submitProfileUpdate(event)}>
-                <label>
-                  Nama Lengkap
-                  <input
-                    type="text"
-                    required
-                    minLength={1}
-                    maxLength={100}
-                    value={profileForm.nama}
-                    onChange={(event) => setProfileForm((current) => ({ ...current, nama: event.target.value }))}
-                  />
-                </label>
-                <label>
-                  NIM
-                  <input
-                    type="text"
-                    required
-                    minLength={1}
-                    maxLength={15}
-                    disabled={user.is_tutor}
-                    value={profileForm.nim}
-                    onChange={(event) => setProfileForm((current) => ({ ...current, nim: event.target.value }))}
-                  />
-                </label>
-                <label>
-                  Program Studi (Prodi)
-                  <input
-                    type="text"
-                    required
-                    minLength={1}
-                    maxLength={100}
-                    value={profileForm.prodi}
-                    onChange={(event) => setProfileForm((current) => ({ ...current, prodi: event.target.value }))}
-                  />
-                </label>
-                <label>
-                  Email
-                  <input
-                    type="email"
-                    required
-                    minLength={5}
-                    maxLength={100}
-                    value={profileForm.email}
-                    onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))}
-                  />
-                </label>
-                <label>
-                  Nomor HP / WhatsApp
-                  <input
-                    type="tel"
-                    maxLength={25}
-                    placeholder="08xxxxxxxxxx"
-                    value={profileForm.no_hp}
-                    onChange={(event) => setProfileForm((current) => ({ ...current, no_hp: event.target.value }))}
-                  />
-                </label>
-                {profileNotice && <p className="form-message success" role="status">{profileNotice}</p>}
-                {profileError && <p className="form-message error" role="alert">{profileError}</p>}
-                <div className="customer-profile-actions">
-                  <button
-                    type="button"
-                    className="button-secondary"
-                    onClick={() => setProfileDialogOpen(false)}
-                    disabled={profileSaving}
-                  >
-                    Tutup
-                  </button>
-                  <button
-                    type="submit"
-                    className="button-primary"
-                    disabled={profileSaving}
-                  >
-                    {profileSaving ? "Menyimpan..." : "Simpan Perubahan"}
-                  </button>
-                </div>
-              </form>
-            </section>
-          </div>
         )}
         </AppShell>
       ) : !showAuthCard ? (

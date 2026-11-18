@@ -17,7 +17,8 @@ export type Workspace =
   | "availability"
   | "attendance"
   | "reviews"
-  | "tutor-profiles";
+  | "tutor-profiles"
+  | "account-profile";
 
 export type AppShellUser = {
   nama: string;
@@ -267,11 +268,16 @@ export default function AppShell({
           <div className="sidebar-bottom">
             <button
               type="button"
-              className="sidebar-profile sidebar-profile-button"
+              className={`sidebar-profile sidebar-profile-button${workspace === "account-profile" ? " active" : ""}`}
               aria-label="Edit profile"
+              aria-current={workspace === "account-profile" ? "page" : undefined}
               title="Click to edit profile"
               onClick={() => {
-                onOpenProfile?.();
+                if (onOpenProfile) {
+                  onOpenProfile();
+                } else {
+                  navigateTo("account-profile");
+                }
                 if (window.matchMedia("(max-width: 767px)").matches) setIsDrawerOpen(false);
               }}
             >
