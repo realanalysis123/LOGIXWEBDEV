@@ -6,9 +6,9 @@ from app.routers.tutor import kelas_router as router_kelas_tutor
 from app.routers.tutor import router as router_tutor
 from app.routers.tutor_profil import PHOTO_FILENAME, PHOTO_FOLDER, admin_router as router_admin_tutor_profil
 from app.routers.tutor_profil import router as router_tutor_profil
-from app.storage import read_storage_file
+from app.storage import read_storage_file, supabase_aktif
 from app.db import pool, settings
-from app.tugas import buat_penjadwal
+from app.tugas import buat_penjadwal, kirim_email_job, lepas_kedaluwarsa_job
 from app.routers.auth import router as router_auth
 from app.routers.katalog import router as router_katalog
 from app.routers.kalender import router as router_kalender
@@ -23,7 +23,11 @@ from app.routers.referral import router as router_referral
 from app.paket import jumlah_materi_paket
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    PHOTO_FOLDER.mkdir(parents=True, exist_ok=True)
+    if not supabase_aktif():
+        try:
+            PHOTO_FOLDER.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
     pool.open(wait=True, timeout=10)
     penjadwal = buat_penjadwal() if settings.tugas_otomatis else None
     if penjadwal:
@@ -86,6 +90,13 @@ def cek_koneksi():
     with pool.connection() as conn:
         row = conn.execute("SELECT current_database() AS database, now() AS waktu").fetchone()
     return {"status": "hidup", **row}
+
+
+@app.get("/cron/tugas")
+def jalankan_tugas_berkala():
+    lepas_kedaluwarsa_job()
+    kirim_email_job()
+    return {"status": "ok"}
 
 
 @app.get("/paket")
