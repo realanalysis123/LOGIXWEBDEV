@@ -1,13 +1,23 @@
 import {
   useEffect,
+  useMemo,
   useState,
   type FormEvent,
   type MouseEvent,
 } from "react";
-import { apiBlob, apiRequest } from "./lib/api";
+import AppShell, {
+  type AppShellMenuItem,
+  type Workspace,
+} from "./components/AppShell";
+import { ReferenceLandingPage } from "./components/ReferenceLandingPage";
+import TutorProfiles, {
+  TutorProfileDialog,
+  type TutorProfile,
+} from "./components/TutorProfiles";
+import AdminReferralPanel from "./components/AdminReferralPanel";
+import { apiBlob, apiMediaUrl, apiRequest } from "./lib/api";
 
 type Mode = "login" | "register" | "forgot-password" | "reset-password";
-type Workspace = "booking" | "modules" | "registrations" | "payments" | "calendar" | "availability" | "attendance" | "reviews";
 type ReviewStatus = "menunggu" | "diterima" | "ditolak";
 type AttendanceStatus = "hadir" | "izin" | "sakit" | "alpa";
 type SessionMode = "reguler" | "paham";
@@ -16,6 +26,8 @@ type ClassType = "online" | "offline";
 type User = {
   nim: string;
   nama: string;
+  prodi?: string;
+  no_hp?: string | null;
   email: string;
   is_admin: boolean;
   is_tutor: boolean;
@@ -31,7 +43,7 @@ type Module = {
 
 type TutorClass = {
   no_pendaftaran: number;
-  jenis_kelas: ClassType | null;
+  jenis_kelas: string | null;
   link_meeting: string | null;
   ruangan: string | null;
   mode: string;
@@ -73,6 +85,72 @@ type PublicReview = {
   tanggal_ulasan: string;
 };
 
+const PUBLIC_REVIEWS_CACHE_KEY = "logix_public_reviews_v1";
+
+function isPublicReview(value: unknown): value is PublicReview {
+  if (typeof value !== "object" || value === null) return false;
+  const review = value as Record<string, unknown>;
+  return (
+    typeof review.ulasan_id === "number" &&
+    (typeof review.nama_tampilan === "string" || review.nama_tampilan === null) &&
+    typeof review.ulasan === "string" &&
+    typeof review.star_rating === "number" &&
+    typeof review.tanggal_ulasan === "string"
+  );
+}
+
+function readCachedPublicReviews(): PublicReview[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const cached = window.localStorage.getItem(PUBLIC_REVIEWS_CACHE_KEY);
+    if (!cached) return [];
+    const reviews: unknown = JSON.parse(cached);
+    return Array.isArray(reviews) && reviews.every(isPublicReview) ? reviews : [];
+  } catch (error) {
+    console.warn("Unable to read cached public reviews.", error);
+    return [];
+  }
+}
+
+function cachePublicReviews(reviews: PublicReview[]) {
+  try {
+    window.localStorage.setItem(PUBLIC_REVIEWS_CACHE_KEY, JSON.stringify(reviews));
+  } catch (error) {
+    console.warn("Unable to cache public reviews.", error);
+  }
+}
+
+function formatPackageTierName(namaTipe: string): string {
+  const trimmed = namaTipe.trim();
+  if (/^privat$/i.test(trimmed)) return "Private";
+  return trimmed.replace(/\borang\b/gi, "People");
+}
+
+function getTierPersonCount(maksPeserta: number): number {
+  if (maksPeserta <= 1) return 1;
+  if (maksPeserta <= 3) return 2;
+  if (maksPeserta <= 6) return 3;
+  return 5;
+}
+
+function renderTierPersonIcons(maksPeserta: number) {
+  const count = getTierPersonCount(maksPeserta);
+  return Array.from({ length: count }, (_, index) => (
+    <svg
+      key={index}
+      className="tier-person-svg"
+      viewBox="0 0 24 24"
+      width="13"
+      height="13"
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="7.5" r="4" />
+      <path d="M4.5 20.5c0-3.8 3.3-6.5 7.5-6.5s7.5 2.7 7.5 6.5" />
+    </svg>
+  ));
+}
+
 type CustomerReview = PublicReview & {
   status_review: ReviewStatus;
   catatan_admin: string | null;
@@ -113,12 +191,25 @@ type OnlineClass = {
   jadwal: string | null;
 };
 
+type ReferralAttachment = {
+  kode: string;
+  diskon_persen: number;
+  nim_peserta: string | null;
+  nama_peserta: string | null;
+};
+
 type CustomerRegistration = {
   no_pendaftaran: number;
   status: string;
   tanggal_daftar: string;
+  harga_awal?: number | null;
   harga_final: number | null;
   batas_bayar: string | null;
+  kode_referral?: string | null;
+  kode_referrals?: ReferralAttachment[];
+  jumlah_peserta?: number;
+  bisa_tambah_referral?: boolean;
+  sudah_klaim_referral?: boolean;
   jenis_kelas: ClassType | null;
   link_meeting: string | null;
   ruangan: string | null;
@@ -139,6 +230,15 @@ type CustomerRegistration = {
   }[];
 };
 
+type AppliedReferral = {
+  valid: boolean;
+  kode: string;
+  diskon_persen: number;
+  maks_pemakaian: number | null;
+  sisa_kuota: number | null;
+  berlaku_sampai: string | null;
+};
+
 type RegistrationDetail = {
   no_pendaftaran: number;
   status: string;
@@ -147,6 +247,10 @@ type RegistrationDetail = {
   harga_final: number | null;
   batas_bayar: string | null;
   kode_referral: string | null;
+  kode_referrals?: ReferralAttachment[];
+  jumlah_peserta?: number;
+  bisa_tambah_referral?: boolean;
+  sudah_klaim_referral?: boolean;
   nama_tipe: string;
   jumlah_sesi: number;
   mode: string;
@@ -191,7 +295,53 @@ type TutorAvailabilityDay = {
   hari_ditutup_admin: boolean;
   ditutup_seharian: boolean;
   jam: { waktu_mulai: string; waktu_selesai: string; status: string }[];
+  rentang_libur: { awal: string; akhir: string }[];
 };
+
+function formatClockTime(time: string) {
+  return time.slice(0, 5);
+}
+
+function isValidClockTime(time: string) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(time);
+  return Boolean(match);
+}
+
+function normalizeClockTimeInput(value: string) {
+  const normalized = value.replace(".", ":").replace(/[^\d:]/g, "").slice(0, 5);
+  const compactTime = /^(\d{2})(\d{2})$/.exec(normalized);
+  return compactTime ? `${compactTime[1]}:${compactTime[2]}` : normalized;
+}
+
+function addHoursToTime(time: string, hoursToAdd: number) {
+  const [hours, minutes] = time.slice(0, 5).split(":").map(Number);
+  const totalMinutes = (hours * 60 + minutes + hoursToAdd * 60) % (24 * 60);
+  return `${String(Math.floor(totalMinutes / 60)).padStart(2, "0")}:${String(totalMinutes % 60).padStart(2, "0")}`;
+}
+
+function mergeAvailabilityRanges(slots: TutorAvailabilityDay["jam"]) {
+  const sortedSlots = [...slots].sort((first, second) =>
+    first.waktu_mulai.localeCompare(second.waktu_mulai),
+  );
+  const ranges: { start: string; end: string; status: string }[] = [];
+
+  for (const slot of sortedSlots) {
+    const previous = ranges[ranges.length - 1];
+    if (previous?.status === slot.status && slot.waktu_mulai.slice(0, 5) <= previous.end.slice(0, 5)) {
+      if (slot.waktu_selesai.slice(0, 5) > previous.end.slice(0, 5)) {
+        previous.end = slot.waktu_selesai;
+      }
+    } else {
+      ranges.push({
+        start: slot.waktu_mulai,
+        end: slot.waktu_selesai,
+        status: slot.status,
+      });
+    }
+  }
+
+  return ranges;
+}
 
 type PaymentProof = {
   bukti_id: number;
@@ -209,11 +359,51 @@ type Course = {
   nama_mk: string;
 };
 
+const CATEGORY_DEFINITIONS: Record<string, { title: string; order: number }> = {
+  MAT: { title: "Mathematics", order: 1 },
+  STA: { title: "Statistics", order: 2 },
+  EKO: { title: "Economics", order: 3 },
+  FIS: { title: "Physics", order: 4 },
+  KIM: { title: "Chemistry", order: 5 },
+  BIO: { title: "Biology", order: 6 },
+  KOM: { title: "Computer Science", order: 7 },
+  ILK: { title: "Computer Science", order: 8 },
+  AKT: { title: "Actuarial Science", order: 9 },
+};
+
+function getCategoryInfo(kode: string): { key: string; title: string; order: number } {
+  const prefixMatch = kode.match(/^[A-Za-z]+/);
+  const prefix = prefixMatch ? prefixMatch[0].toUpperCase() : "OTHER";
+  if (CATEGORY_DEFINITIONS[prefix]) {
+    return {
+      key: prefix,
+      title: CATEGORY_DEFINITIONS[prefix].title,
+      order: CATEGORY_DEFINITIONS[prefix].order,
+    };
+  }
+  return {
+    key: prefix,
+    title: prefix,
+    order: 99,
+  };
+}
+
+function getCourseLevel(kode: string): "PPKU" | "Department" {
+  const numMatch = kode.match(/\d+/);
+  if (numMatch && (numMatch[0].startsWith("21") || numMatch[0].startsWith("1"))) {
+    return "PPKU";
+  }
+  return "Department";
+}
+
 type Tutor = {
   nim: string;
   nama: string;
   prodi: string;
   mata_kuliah: string[];
+  foto_url: string | null;
+  deskripsi: string | null;
+  pencapaian: string[];
 };
 
 type PackageType = {
@@ -247,7 +437,11 @@ type CalendarDay = {
   total_slot: number;
   slot_bebas: number;
   warna: string;
+  hari_ditutup_admin?: boolean;
+  ditutup_seharian?: boolean;
   rentang_tersedia: { awal: string; akhir: string }[];
+  rentang_terbooking: { awal: string; akhir: string; status: "ditahan" | "terpakai" }[];
+  rentang_libur?: { awal: string; akhir: string }[];
 };
 
 type CalendarSlot = {
@@ -274,7 +468,11 @@ type LoginResponse = {
 };
 
 const FLOW_STEPS = ["Subjects", "Tutor", "Package", "Schedule", "Class format", "Review", "Payment"];
-const WEEKDAYS = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const SESSION_MODE_LABELS: Record<string, string> = {
+  reguler: "Regular",
+  paham: "Focus",
+};
 const PAYMENT_STATUS_LABELS: Record<ReviewStatus, string> = {
   menunggu: "Pending",
   diterima: "Approved",
@@ -289,10 +487,10 @@ const REGISTRATION_STATUS_LABELS: Record<string, string> = {
   batal: "Cancelled",
 };
 const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
-  hadir: "Hadir",
-  izin: "Izin",
-  sakit: "Sakit",
-  alpa: "Alpa",
+  hadir: "Present",
+  izin: "Excused",
+  sakit: "Sick leave",
+  alpa: "Absent",
 };
 
 function formatDate(date: Date) {
@@ -303,7 +501,7 @@ function formatDate(date: Date) {
 }
 
 function formatPrice(value: number) {
-  return new Intl.NumberFormat("id-ID", {
+  return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "IDR",
     maximumFractionDigits: 0,
@@ -311,11 +509,21 @@ function formatPrice(value: number) {
 }
 
 function formatStatus(status: string) {
-  return REGISTRATION_STATUS_LABELS[status] ?? status.replace(/_/g, " ");
+  const labels: Record<string, string> = {
+    ...REGISTRATION_STATUS_LABELS,
+    menunggu: "Pending",
+    diterima: "Approved",
+    ditolak: "Rejected",
+    tersedia: "Available",
+    libur: "Unavailable",
+    ditahan: "Awaiting payment",
+    terpakai: "Booked",
+  };
+  return labels[status] ?? status.replace(/_/g, " ");
 }
 
 function formatDateTime(value: string) {
-  return new Date(value).toLocaleString("id-ID", {
+  return new Date(value).toLocaleString("en-US", {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -389,10 +597,12 @@ function StarRatingInput({
 
 function App() {
   const [mode, setMode] = useState<Mode>("login");
+  const [showAuthCard, setShowAuthCard] = useState(false);
   const [authEmail, setAuthEmail] = useState("");
   const [resetCode, setResetCode] = useState("");
   const [user, setUser] = useState<User | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>("booking");
+  const [selectedTutorProfile, setSelectedTutorProfile] = useState<TutorProfile | null>(null);
   const [busy, setBusy] = useState(false);
   const [checkingSession, setCheckingSession] = useState(true);
   const [error, setError] = useState("");
@@ -404,6 +614,7 @@ function App() {
   const [selectedCourseCodes, setSelectedCourseCodes] = useState<string[]>([]);
   const [courseChoices, setCourseChoices] = useState<Record<string, CourseChoice>>({});
   const [scheduleCourseCode, setScheduleCourseCode] = useState("");
+  const [activeTutorNim, setActiveTutorNim] = useState("");
   const [catalogLoading, setCatalogLoading] = useState(false);
   const [tutorsLoading, setTutorsLoading] = useState(false);
   const [courseError, setCourseError] = useState("");
@@ -417,6 +628,12 @@ function App() {
   const [moduleCatalogError, setModuleCatalogError] = useState("");
   const [extraParticipants, setExtraParticipants] = useState<ExtraParticipant[]>([]);
   const [referralCode, setReferralCode] = useState("");
+  const [appliedReferrals, setAppliedReferrals] = useState<AppliedReferral[]>([]);
+  const [referralChecking, setReferralChecking] = useState(false);
+  const [referralError, setReferralError] = useState("");
+  const [referralNotice, setReferralNotice] = useState("");
+  const [historyReferralCodeByNo, setHistoryReferralCodeByNo] = useState<Record<number, string>>({});
+  const [historyReferralBusyNo, setHistoryReferralBusyNo] = useState<number | null>(null);
   const [packagesLoading, setPackagesLoading] = useState(false);
   const [packagesError, setPackagesError] = useState("");
   const [calendarDays, setCalendarDays] = useState<CalendarDay[]>([]);
@@ -425,6 +642,7 @@ function App() {
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
   const [selectedDate, setSelectedDate] = useState("");
+  const [selectedStartTime, setSelectedStartTime] = useState("");
   const [calendarSlots, setCalendarSlots] = useState<CalendarSlot[]>([]);
   const [calendarDaysLoading, setCalendarDaysLoading] = useState(false);
   const [slotsLoading, setSlotsLoading] = useState(false);
@@ -432,11 +650,11 @@ function App() {
   const [registrationNo, setRegistrationNo] = useState<number | null>(null);
   const [registration, setRegistration] = useState<Record<string, unknown> | null>(null);
   const [paymentReceiptId, setPaymentReceiptId] = useState<number | null>(null);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [flowError, setFlowError] = useState("");
   const [modules, setModules] = useState<Module[]>([]);
   const [modulesLoading, setModulesLoading] = useState(false);
   const [modulesError, setModulesError] = useState("");
-  const [selectedClassDate, setSelectedClassDate] = useState("");
   const [tutorClasses, setTutorClasses] = useState<TutorClass[]>([]);
   const [tutorClassesLoading, setTutorClassesLoading] = useState(false);
   const [tutorClassesError, setTutorClassesError] = useState("");
@@ -476,8 +694,11 @@ function App() {
     date.setDate(date.getDate() + 275);
     return formatDate(date);
   });
-  const [publicReviews, setPublicReviews] = useState<PublicReview[]>([]);
-  const [publicReviewsLoading, setPublicReviewsLoading] = useState(true);
+  const [initialPublicReviews] = useState(readCachedPublicReviews);
+  const [publicReviews, setPublicReviews] = useState(initialPublicReviews);
+  const [publicReviewsLoading, setPublicReviewsLoading] = useState(
+    initialPublicReviews.length === 0,
+  );
   const [publicReviewsError, setPublicReviewsError] = useState("");
   const [customerReviews, setCustomerReviews] = useState<CustomerReview[]>([]);
   const [customerReviewsLoading, setCustomerReviewsLoading] = useState(false);
@@ -526,11 +747,122 @@ function App() {
     url: string;
     contentType: string;
   } | null>(null);
-  const activeScheduleTutorNim = courseChoices[scheduleCourseCode]?.tutorNim ?? null;
-  const activeScheduleChoice = courseChoices[scheduleCourseCode];
-  const activeSchedulePackage = sessionPackages.find(
-    (item) => item.paket_sesi_id === activeScheduleChoice?.sessionPackageId,
+  type TutorScheduleGroup = {
+    tutorNim: string;
+    tutorName: string;
+    tutor: Tutor | undefined;
+    courses: {
+      code: string;
+      name: string;
+      requiredSessions: number;
+    }[];
+    totalRequiredSessions: number;
+    totalSelectedSessions: number;
+    isComplete: boolean;
+  };
+
+  const tutorScheduleGroups = useMemo<TutorScheduleGroup[]>(() => {
+    const groups: TutorScheduleGroup[] = [];
+    const map = new Map<string, TutorScheduleGroup>();
+
+    for (const code of selectedCourseCodes) {
+      const choice = courseChoices[code];
+      const tutorNim = choice?.tutorNim;
+      if (!tutorNim) continue;
+
+      const courseObj = courses.find((c) => c.kode_mk === code);
+      const pkg = sessionPackages.find((p) => p.paket_sesi_id === choice.sessionPackageId);
+      const required = pkg?.jumlah_sesi ?? 0;
+
+      let group = map.get(tutorNim);
+      if (!group) {
+        const tutorObj = tutors.find((t) => t.nim === tutorNim);
+        group = {
+          tutorNim,
+          tutorName: tutorObj?.nama ?? tutorNim,
+          tutor: tutorObj,
+          courses: [],
+          totalRequiredSessions: 0,
+          totalSelectedSessions: 0,
+          isComplete: false,
+        };
+        map.set(tutorNim, group);
+        groups.push(group);
+      }
+
+      group.courses.push({
+        code,
+        name: courseObj?.nama_mk ?? code,
+        requiredSessions: required,
+      });
+      group.totalRequiredSessions += required;
+      group.totalSelectedSessions += (choice?.slots?.length ?? 0);
+    }
+
+    for (const g of groups) {
+      g.isComplete = g.totalRequiredSessions > 0 && g.totalSelectedSessions >= g.totalRequiredSessions;
+    }
+
+    return groups;
+  }, [selectedCourseCodes, courseChoices, courses, tutors, sessionPackages]);
+
+  const currentTutorGroup = useMemo(() => {
+    if (!tutorScheduleGroups.length) return null;
+    return (
+      tutorScheduleGroups.find((g) => g.tutorNim === activeTutorNim) ??
+      tutorScheduleGroups[0]
+    );
+  }, [tutorScheduleGroups, activeTutorNim]);
+
+  const effectiveActiveTutorNim = currentTutorGroup?.tutorNim ?? null;
+  const currentGroupSlots = useMemo(() => {
+    if (!currentTutorGroup) return [];
+    return currentTutorGroup.courses.flatMap((c) => courseChoices[c.code]?.slots ?? []);
+  }, [currentTutorGroup, courseChoices]);
+
+  const activeScheduleTutorNim = effectiveActiveTutorNim;
+  const courseNamesByCode = useMemo(
+    () => Object.fromEntries(courses.map((course) => [course.kode_mk, course.nama_mk])),
+    [courses],
   );
+  const groupedCourses = useMemo(() => {
+    const groups: Record<
+      string,
+      { key: string; title: string; order: number; items: Course[] }
+    > = {};
+    for (const course of courses) {
+      const { key, title, order } = getCategoryInfo(course.kode_mk);
+      if (!groups[key]) {
+        groups[key] = { key, title, order, items: [] };
+      }
+      groups[key].items.push(course);
+    }
+    return Object.values(groups)
+      .map((group) => ({
+        ...group,
+        items: [...group.items].sort((a, b) => a.kode_mk.localeCompare(b.kode_mk)),
+      }))
+      .sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
+  }, [courses]);
+
+  useEffect(() => {
+    setSelectedStartTime("");
+  }, [selectedDate, scheduleCourseCode, activeTutorNim]);
+
+  useEffect(() => {
+    if (step === 4 && tutorScheduleGroups.length > 0) {
+      if (!activeTutorNim || !tutorScheduleGroups.some((g) => g.tutorNim === activeTutorNim)) {
+        setActiveTutorNim(tutorScheduleGroups[0].tutorNim);
+        setSelectedDate("");
+        setSelectedStartTime("");
+      }
+    }
+  }, [step, tutorScheduleGroups, activeTutorNim]);
+
+  useEffect(() => {
+    setUnavailableRangeStart("");
+    setUnavailableRangeEnd("");
+  }, [selectedAvailabilityDate]);
 
   useEffect(() => {
     if (!user) return;
@@ -568,21 +900,13 @@ function App() {
 
   useEffect(() => {
     if (!user?.is_tutor || workspace !== "modules") return;
-    if (!selectedClassDate) {
-      setTutorClasses([]);
-      setTutorClassesError("");
-      return;
-    }
     const token = sessionStorage.getItem("logix_access_token");
     if (!token) return;
 
     const controller = new AbortController();
-    const query = new URLSearchParams();
-    if (selectedClassDate) query.set("tanggal", selectedClassDate);
     setTutorClassesLoading(true);
     setTutorClassesError("");
-    const queryString = query.toString();
-    apiRequest<TutorClass[]>(`/tutor/kelas${queryString ? `?${queryString}` : ""}`, {
+    apiRequest<TutorClass[]>("/tutor/kelas", {
       signal: controller.signal,
       headers: { Authorization: "Bearer " + token },
     })
@@ -601,7 +925,7 @@ function App() {
       });
 
     return () => controller.abort();
-  }, [user, workspace, selectedClassDate]);
+  }, [user, workspace]);
 
   useEffect(() => {
     if (!user?.is_admin || workspace !== "calendar") return;
@@ -841,10 +1165,12 @@ function App() {
 
   useEffect(() => {
     const controller = new AbortController();
-    setPublicReviewsLoading(true);
     setPublicReviewsError("");
     apiRequest<PublicReview[]>("/ulasan", { signal: controller.signal })
-      .then(setPublicReviews)
+      .then((reviews) => {
+        setPublicReviews(reviews);
+        cachePublicReviews(reviews);
+      })
       .catch((requestError: unknown) => {
         if (!controller.signal.aborted) {
           setPublicReviewsError(
@@ -857,6 +1183,28 @@ function App() {
       });
     return () => controller.abort();
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const elements = document.querySelectorAll(".reveal-on-scroll");
+    if (!("IntersectionObserver" in window)) {
+      elements.forEach((element) => element.classList.add("revealed"));
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("revealed");
+          }
+        });
+      },
+      { rootMargin: "0px 0px -50px 0px", threshold: 0.08 },
+    );
+    elements.forEach((el) => observer.observe(el));
+    return () => observer.disconnect();
+  }, [user, mode, checkingSession]);
 
   useEffect(() => {
     if (!user || user.is_admin || user.is_tutor || workspace !== "reviews") return;
@@ -1006,7 +1354,7 @@ function App() {
       headers: { Authorization: `Bearer ${token}` },
     })
       .then((result) => {
-        setPackageTypes(result.tipe_paket);
+        setPackageTypes(result.tipe_paket.filter((item) => item.tipe_paket_id <= 4));
         setSessionPackages(result.paket_sesi);
       })
       .catch((requestError: unknown) => {
@@ -1191,6 +1539,7 @@ function App() {
             nim: values.get("nim"),
             nama: values.get("nama"),
             prodi: values.get("prodi"),
+            no_hp: values.get("no_hp"),
             email,
             password,
           }),
@@ -1250,6 +1599,7 @@ function App() {
     setModuleCatalog([]);
     setCourseChoices({});
     setScheduleCourseCode("");
+    setActiveTutorNim("");
     setSelectedPackageTypeId(null);
     setPaymentProofs([]);
     setProofPreview(null);
@@ -1266,13 +1616,26 @@ function App() {
     setClassDetailNotice("");
     setNotice("");
     setStep(1);
+    setReferralCode("");
+    setAppliedReferrals([]);
+    setReferralChecking(false);
+    setReferralError("");
+    setReferralNotice("");
+    setHistoryReferralCodeByNo({});
+    setHistoryReferralBusyNo(null);
     setRegistrationNo(null);
     setRegistration(null);
     setPaymentReceiptId(null);
+    setReceiptFile(null);
     setSelectedRegistrationNo(null);
     setRegistrationDetail(null);
     setRegistrationActionError("");
     setRegistrationActionNotice("");
+  }
+
+  function navigateWorkspace(nextWorkspace: Workspace) {
+    if (nextWorkspace === "payments") setPaymentNotice("");
+    setWorkspace(nextWorkspace);
   }
 
   async function blockCalendarDate(event: FormEvent<HTMLFormElement>) {
@@ -1403,7 +1766,7 @@ function App() {
         waktu_mulai: unavailableRangeStart,
         waktu_selesai: unavailableRangeEnd,
       });
-      const result = await apiRequest<{ jam_diblokir?: number; jam_dibuka?: number }>(
+      await apiRequest<{ jam_diblokir?: number; jam_dibuka?: number }>(
         "/tutor/libur/rentang",
         {
           method: action === "block" ? "POST" : "DELETE",
@@ -1411,11 +1774,10 @@ function App() {
           body,
         },
       );
-      const count = action === "block" ? result.jam_diblokir : result.jam_dibuka;
       setAvailabilityActionNotice(
         action === "block"
-          ? `${count ?? 0} session time(s) blocked within the selected range.`
-          : `${count ?? 0} session time(s) reopened within the selected range.`,
+          ? "The selected time range is unavailable for new bookings."
+          : "The selected time range is available for bookings again.",
       );
       setCalendarRefresh((current) => current + 1);
     } catch (requestError) {
@@ -1540,6 +1902,12 @@ function App() {
       }
     }
     if (step === 4) {
+      if (selectedCourseCodes.some((code) =>
+        courseChoice(code).slots.some((slot) => slot.tanggal < firstBookableDateString),
+      )) {
+        setFlowError("Classes can only be booked starting tomorrow.");
+        return;
+      }
       for (const code of selectedCourseCodes) {
         const required = courseSessionPackage(code)?.jumlah_sesi ?? 0;
         if (courseChoice(code).slots.length !== required) {
@@ -1586,48 +1954,76 @@ function App() {
     setStep((current) => Math.min(current + 1, FLOW_STEPS.length));
   }
 
-  function toggleSlot(date: string, time: string) {
-    const code = scheduleCourseCode;
-    if (!code) return;
+  function toggleSlotForCurrentGroup(date: string, time: string) {
+    if (!currentTutorGroup) return;
     setFlowError("");
-    const tutorNim = courseChoice(code).tutorNim;
-    const otherTutorSlots = selectedCourseCodes
-      .filter((otherCode) => otherCode !== code && courseChoice(otherCode).tutorNim === tutorNim)
-      .flatMap((otherCode) => courseChoice(otherCode).slots);
-    updateCourseChoice(code, (choice) => {
-      const exists = choice.slots.some((slot) => slot.tanggal === date && slot.jam_mulai === time);
-      if (exists) {
-        return {
-          ...choice,
-          slots: choice.slots.filter((slot) => slot.tanggal !== date || slot.jam_mulai !== time),
+
+    const tutorNim = currentTutorGroup.tutorNim;
+    const existingIndex = currentGroupSlots.findIndex(
+      (slot) => slot.tanggal === date && slot.jam_mulai === time,
+    );
+
+    let nextSlots: SelectedSlot[];
+    if (existingIndex >= 0) {
+      // Removing a slot
+      nextSlots = currentGroupSlots.filter((_, idx) => idx !== existingIndex);
+    } else {
+      // Adding a slot
+      if (currentGroupSlots.length >= currentTutorGroup.totalRequiredSessions) {
+        return;
+      }
+
+      const sameDaySlots = currentGroupSlots.filter((s) => s.tanggal === date);
+      if (sameDaySlots.length >= 2) {
+        setFlowError("A tutor can teach at most two sessions per day.");
+        return;
+      }
+
+      const startMinute = Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+
+      const overlapsSameTutor = sameDaySlots.some((s) => {
+        const otherStart = Number(s.jam_mulai.slice(0, 2)) * 60 + Number(s.jam_mulai.slice(3, 5));
+        return Math.abs(startMinute - otherStart) < 120;
+      });
+      if (overlapsSameTutor) {
+        setFlowError("Sessions for the same tutor on the same day must be at least two hours apart.");
+        return;
+      }
+
+      const otherTutorsSlots = tutorScheduleGroups
+        .filter((g) => g.tutorNim !== tutorNim)
+        .flatMap((g) => g.courses.flatMap((c) => courseChoice(c.code).slots));
+      const studentConflict = otherTutorsSlots.find((s) => {
+        if (s.tanggal !== date) return false;
+        const otherStart = Number(s.jam_mulai.slice(0, 2)) * 60 + Number(s.jam_mulai.slice(3, 5));
+        return Math.abs(startMinute - otherStart) < 120;
+      });
+      if (studentConflict) {
+        setFlowError("You already have another class scheduled at this time with another tutor.");
+        return;
+      }
+
+      nextSlots = [...currentGroupSlots, { tanggal: date, jam_mulai: time }].sort((a, b) =>
+        `${a.tanggal} ${a.jam_mulai}`.localeCompare(`${b.tanggal} ${b.jam_mulai}`),
+      );
+    }
+
+    setCourseChoices((currentChoices) => {
+      const updated = { ...currentChoices };
+      let pointer = 0;
+      for (const courseItem of currentTutorGroup.courses) {
+        const needed = courseItem.requiredSessions;
+        const assigned = nextSlots.slice(pointer, pointer + needed);
+        pointer += needed;
+        updated[courseItem.code] = {
+          ...(updated[courseItem.code] ?? courseChoice(courseItem.code)),
+          slots: assigned,
         };
       }
-      const maxSessions = courseSessionPackage(code)?.jumlah_sesi ?? 0;
-      if (choice.slots.length >= maxSessions) return choice;
-      const startMinute = Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
-      const overlaps = choice.slots.some((slot) => {
-        if (slot.tanggal !== date) return false;
-        const otherStart = Number(slot.jam_mulai.slice(0, 2)) * 60 + Number(slot.jam_mulai.slice(3, 5));
-        return Math.abs(startMinute - otherStart) < 120;
-      });
-      const sharedDaySlots = otherTutorSlots.filter((slot) => slot.tanggal === date);
-      const overlapsOtherCourse = sharedDaySlots.some((slot) => {
-        const otherStart = Number(slot.jam_mulai.slice(0, 2)) * 60 + Number(slot.jam_mulai.slice(3, 5));
-        return Math.abs(startMinute - otherStart) < 120;
-      });
-      if (
-        overlaps
-        || overlapsOtherCourse
-        || choice.slots.filter((slot) => slot.tanggal === date).length + sharedDaySlots.length >= 2
-      ) return choice;
-      return {
-        ...choice,
-        slots: [...choice.slots, { tanggal: date, jam_mulai: time }].sort((a, b) =>
-          `${a.tanggal} ${a.jam_mulai}`.localeCompare(`${b.tanggal} ${b.jam_mulai}`),
-        ),
-      };
+      return updated;
     });
   }
+
 
   function updateParticipant(index: number, field: keyof ExtraParticipant, value: string) {
     setExtraParticipants((current) =>
@@ -1721,6 +2117,202 @@ function App() {
     }
   }
 
+  const totalSelectedSessions = selectedCourseCodes.reduce(
+    (sum, code) => sum + (courseSessionPackage(code)?.jumlah_sesi ?? 0),
+    0,
+  );
+  const participantCount = extraParticipants.length + 1;
+  const estimatedOriginalTotal =
+    (selectedPackage()?.tarif_per_sesi ?? 0) * participantCount * totalSelectedSessions;
+  const appliedReferralsCapped = appliedReferrals.slice(0, participantCount);
+  const totalDiscountShare = appliedReferralsCapped.reduce(
+    (sum, item) => sum + item.diskon_persen,
+    0,
+  );
+  const effectiveDiscountPercent =
+    participantCount > 0 ? Math.min(100, totalDiscountShare / participantCount) : 0;
+  const estimatedFinalTotal = appliedReferralsCapped.length
+    ? Math.round(estimatedOriginalTotal * (1 - effectiveDiscountPercent / 100))
+    : estimatedOriginalTotal;
+  const estimatedDiscountAmount = Math.max(0, estimatedOriginalTotal - estimatedFinalTotal);
+
+  function clearReferralCode() {
+    setReferralCode("");
+    setAppliedReferrals([]);
+    setReferralError("");
+    setReferralNotice("");
+  }
+
+  function removeReferralCode(kode: string) {
+    setAppliedReferrals((current) => current.filter((item) => item.kode !== kode));
+    setReferralError("");
+    setReferralNotice("");
+  }
+
+  async function applyReferralCode(rawCode?: string) {
+    const token = sessionStorage.getItem("logix_access_token");
+    if (!token) return;
+    const candidate = (rawCode ?? referralCode).trim().toUpperCase();
+    if (!candidate) {
+      setReferralNotice("");
+      setReferralError("Enter a referral code first.");
+      return;
+    }
+    if (appliedReferrals.some((item) => item.kode === candidate)) {
+      setReferralNotice("");
+      setReferralError(`Code ${candidate} is already applied to this booking.`);
+      return;
+    }
+    if (appliedReferrals.length >= participantCount) {
+      setReferralNotice("");
+      setReferralError(
+        `Maximum ${participantCount} referral code${participantCount === 1 ? "" : "s"} allowed (1 per participant).`,
+      );
+      return;
+    }
+    setReferralChecking(true);
+    setReferralError("");
+    setReferralNotice("");
+    try {
+      const result = await apiRequest<AppliedReferral>("/referral/cek", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+        body: JSON.stringify({ kode: candidate }),
+      });
+      setAppliedReferrals((current) => {
+        if (current.some((item) => item.kode === result.kode)) return current;
+        return [...current, result];
+      });
+      setReferralCode("");
+      setReferralNotice(
+        `Code ${result.kode} applied (${result.diskon_persen}% OFF for 1 participant seat).`,
+      );
+    } catch (requestError) {
+      setReferralError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Unable to validate referral code.",
+      );
+    } finally {
+      setReferralChecking(false);
+    }
+  }
+
+  async function submitReferralForRegistration(no: number) {
+    const token = sessionStorage.getItem("logix_access_token");
+    const candidate = (historyReferralCodeByNo[no] ?? "").trim().toUpperCase();
+    if (!token || !candidate) {
+      setRegistrationActionError("Enter a referral code first.");
+      return;
+    }
+    setHistoryReferralBusyNo(no);
+    setRegistrationActionError("");
+    setRegistrationActionNotice("");
+    try {
+      const result = await apiRequest<{
+        kode_referral: string | null;
+        harga_final: number | null;
+      }>(`/pendaftaran/${no}/referral`, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + token },
+        body: JSON.stringify({ kode: candidate }),
+      });
+      setHistoryReferralCodeByNo((current) => ({ ...current, [no]: "" }));
+      await refreshRegistrationHistory();
+      if (selectedRegistrationNo === no) {
+        setRegistrationDetail(await ambilDetailPendaftaran(no));
+      }
+      setRegistrationActionNotice(
+        result.harga_final != null
+          ? `Referral code ${candidate} applied! Updated total: ${formatPrice(result.harga_final)}.`
+          : `Referral code ${candidate} applied to registration #${no}.`,
+      );
+    } catch (requestError) {
+      setRegistrationActionError(
+        requestError instanceof Error
+          ? requestError.message
+          : "Unable to apply referral code.",
+      );
+    } finally {
+      setHistoryReferralBusyNo(null);
+    }
+  }
+
+  function renderReferralInput(inputId: string, labelText: string) {
+    return (
+      <div className="referral-apply-box">
+        <label htmlFor={inputId}>{labelText}</label>
+        <div className="referral-apply-row">
+          <input
+            id={inputId}
+            value={referralCode}
+            placeholder="e.g. LGX-7K2M9Q"
+            maxLength={50}
+            disabled={registrationNo !== null || appliedReferrals.length >= participantCount}
+            onChange={(event) => {
+              const next = event.target.value.toUpperCase().replace(/\s+/g, "");
+              setReferralCode(next);
+              if (referralError) setReferralError("");
+            }}
+          />
+          <button
+            type="button"
+            className="button-secondary"
+            disabled={
+              referralChecking
+              || !referralCode.trim()
+              || registrationNo !== null
+              || appliedReferrals.length >= participantCount
+            }
+            onClick={() => void applyReferralCode()}
+          >
+            {referralChecking ? "Checking..." : "Add code"}
+          </button>
+          {(appliedReferrals.length > 0 || referralCode) && registrationNo === null && (
+            <button
+              type="button"
+              className="text-button"
+              onClick={clearReferralCode}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+        {appliedReferrals.length > 0 && (
+          <div className="referral-applied-chips" aria-label="Applied referral codes">
+            {appliedReferrals.map((item) => (
+              <span className="referral-applied-chip" key={item.kode}>
+                <code>{item.kode}</code>
+                <span>-{item.diskon_persen}% · 1 seat</span>
+                {registrationNo === null && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.kode}`}
+                    onClick={() => removeReferralCode(item.kode)}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+          </div>
+        )}
+        <p className="referral-slot-hint">
+          {Math.min(appliedReferrals.length, participantCount)} of {participantCount}{" "}
+          {participantCount === 1 ? "seat" : "seats"} discounted · Each code gives 10% OFF 1 participant&apos;s share. Groupmates can share their codes here or apply their own later under My Registrations.
+        </p>
+        {appliedReferrals.length > participantCount && (
+          <p className="form-message error" role="alert">
+            You applied {appliedReferrals.length} codes for {participantCount} participant
+            {participantCount === 1 ? "" : "s"}. Remove {appliedReferrals.length - participantCount} extra code(s).
+          </p>
+        )}
+        {referralNotice && <p className="form-message success">{referralNotice}</p>}
+        {referralError && <p className="form-message error" role="alert">{referralError}</p>}
+      </div>
+    );
+  }
+
   async function submitRegistration() {
     const token = sessionStorage.getItem("logix_access_token");
     if (!token) return;
@@ -1750,6 +2342,19 @@ function App() {
       setFlowError(`Choose a preferred offline location for ${courseName}.`);
       return;
     }
+    const pendingTypedCode = referralCode.trim().toUpperCase();
+    const referralCodesToSubmit = Array.from(
+      new Set([
+        ...appliedReferrals.map((item) => item.kode),
+        ...(pendingTypedCode ? [pendingTypedCode] : []),
+      ]),
+    );
+    if (referralCodesToSubmit.length > participantCount) {
+      setFlowError(
+        `Too many referral codes (${referralCodesToSubmit.length}) for ${participantCount} participant${participantCount === 1 ? "" : "s"}. Remove extra code(s) first.`,
+      );
+      return;
+    }
     setBusy(true);
     setFlowError("");
     try {
@@ -1764,7 +2369,8 @@ function App() {
             jenis_kelas: primaryChoice.jenis_kelas,
             lokasi_offline: primaryChoice.lokasi_offline,
             tutor_nim: choices.length === 1 ? primaryChoice.tutor_nim : null,
-            kode_referral: referralCode.trim() || null,
+            kode_referral: referralCodesToSubmit[0] ?? null,
+            kode_referrals: referralCodesToSubmit,
             kode_mk: selectedCourseCodes,
             modul_ids: choices.flatMap((choice) => choice.modul_ids),
             peserta_tambahan: extraParticipants,
@@ -1803,7 +2409,7 @@ function App() {
     event.preventDefault();
     const token = sessionStorage.getItem("logix_access_token");
     const form = event.currentTarget;
-    const file = (new FormData(form).get("file"));
+    const file = receiptFile ?? (new FormData(form).get("file"));
     if (!token || registrationNo === null || !(file instanceof File)) return;
     setBusy(true);
     setFlowError("");
@@ -1819,6 +2425,7 @@ function App() {
         },
       );
       setPaymentReceiptId(result.bukti_id);
+      setReceiptFile(null);
       form.reset();
     } catch (requestError) {
       setFlowError(
@@ -1967,7 +2574,7 @@ function App() {
           : item
       )));
       setAttendanceEdits((current) => ({ ...current, [key]: status }));
-      setAttendanceActionNotice("Absensi berhasil disimpan.");
+      setAttendanceActionNotice("Attendance saved successfully.");
     } catch (requestError) {
       setAttendanceActionError(
         requestError instanceof Error ? requestError.message : "Unable to save attendance.",
@@ -1999,7 +2606,7 @@ function App() {
         body: JSON.stringify({ ulasan, star_rating: starRating }),
       });
       setCustomerReviews((current) => [review, ...current]);
-      setReviewSubmissionNotice("Ulasan terkirim dan menunggu moderasi admin.");
+      setReviewSubmissionNotice("Your review was submitted and is awaiting admin moderation.");
       form.reset();
     } catch (requestError) {
       setReviewSubmissionError(
@@ -2041,8 +2648,8 @@ function App() {
         setAdminReviews((current) => current.filter((review) => review.ulasan_id !== ulasanId));
       }
       setAdminReviewNotice(status === "diterima"
-        ? "Ulasan disetujui dan akan ditampilkan kepada publik."
-        : "Ulasan ditolak.");
+        ? "Review approved and published."
+        : "Review rejected.");
     } catch (requestError) {
       setAdminReviewActionError(
         requestError instanceof Error ? requestError.message : "Unable to moderate this review.",
@@ -2078,7 +2685,7 @@ function App() {
       if (adminReviewStatus === "menunggu") {
         setAdminReviews((current) => [review, ...current]);
       }
-      setAdminReviewNotice("Testimoni ditambahkan dan menunggu moderasi.");
+      setAdminReviewNotice("Testimonial added and queued for moderation.");
       form.reset();
     } catch (requestError) {
       setAdminReviewActionError(
@@ -2120,7 +2727,7 @@ function App() {
         delete next[ulasanId];
         return next;
       });
-      setAdminReviewNotice("Perubahan nama dan ulasan berhasil disimpan.");
+      setAdminReviewNotice("The name and review were saved successfully.");
     } catch (requestError) {
       setAdminReviewActionError(
         requestError instanceof Error ? requestError.message : "Unable to save this review.",
@@ -2273,7 +2880,10 @@ function App() {
     return date;
   });
   const todayString = formatDate(new Date());
-  const calendarMonthLabel = calendarMonth.toLocaleDateString("id-ID", {
+  const firstBookableDate = new Date();
+  firstBookableDate.setDate(firstBookableDate.getDate() + 1);
+  const firstBookableDateString = formatDate(firstBookableDate);
+  const calendarMonthLabel = calendarMonth.toLocaleDateString("en-US", {
     month: "long",
     year: "numeric",
   });
@@ -2281,213 +2891,147 @@ function App() {
     (groups[module.kode_mk] ??= []).push(module);
     return groups;
   }, {});
+  const appMenuItems: AppShellMenuItem[] = user ? [
+    { id: "booking", label: "Book a class", icon: "booking", visible: !user.is_admin && !user.is_tutor },
+    { id: "registrations", label: "My registrations", icon: "registrations", visible: !user.is_admin && !user.is_tutor },
+    {
+      id: "attendance",
+      label: user.is_admin ? "Attendance review" : user.is_tutor ? "Attendance" : "My attendance",
+      icon: "attendance",
+      visible: !user.is_admin && !user.is_tutor,
+    },
+    {
+      id: "reviews",
+      label: user.is_admin ? "Review moderation" : "My reviews",
+      icon: "reviews",
+      visible: !user.is_admin && !user.is_tutor,
+    },
+    {
+      id: "modules",
+      label: user.is_tutor ? "Tutor desk" : "My modules",
+      icon: "modules",
+      visible: !user.is_admin || user.is_tutor,
+    },
+    {
+      id: "attendance",
+      label: user.is_admin ? "Attendance review" : "Attendance",
+      icon: "attendance",
+      visible: user.is_admin || user.is_tutor,
+    },
+    { id: "availability", label: "My availability", icon: "availability", visible: user.is_tutor },
+    {
+      id: "tutor-profiles",
+      label: user.is_admin ? "Tutor profiles" : "My profile",
+      icon: "profile",
+      visible: user.is_admin || user.is_tutor,
+    },
+    { id: "calendar", label: "Manage calendar", icon: "calendar", visible: user.is_admin },
+    { id: "payments", label: "Payment review", icon: "payments", visible: user.is_admin },
+    { id: "referral", label: "Referral codes", icon: "referral", visible: user.is_admin },
+    { id: "reviews", label: "Review moderation", icon: "reviews", visible: user.is_admin },
+  ] : [];
+  const dashboardTitle = !user
+    ? ""
+    : workspace === "modules"
+      ? user.is_tutor ? "Your tutor desk." : "Your learning library."
+      : workspace === "registrations"
+        ? "Your registrations."
+        : workspace === "attendance"
+          ? user.is_admin
+            ? "Attendance oversight."
+            : user.is_tutor ? "Class attendance." : "Your attendance."
+          : workspace === "reviews"
+            ? user.is_admin ? "Review moderation." : "Your reviews."
+            : workspace === "payments"
+              ? "Payment verification."
+              : workspace === "calendar"
+                ? "Calendar management."
+                : workspace === "referral"
+                  ? "Referral & discount codes."
+                        : workspace === "tutor-profiles"
+                          ? user.is_admin ? "Tutor profile management." : "Your tutor profile."
+                        : step < 7
+                  ? "Plan your learning."
+                  : "Your registration is ready.";
+  const dashboardDescription = !user
+    ? ""
+    : workspace === "modules"
+      ? user.is_tutor
+        ? "Your teaching materials and confirmed classes."
+        : "Your paid classes, organized into focused study materials."
+      : workspace === "registrations"
+        ? "Review every booking, payment deadline, and proof status in one place."
+        : workspace === "attendance"
+          ? user.is_admin
+            ? "Review attendance records across confirmed classes."
+            : user.is_tutor
+              ? "Record and update attendance for your confirmed sessions."
+              : "Check attendance for your class sessions."
+          : workspace === "reviews"
+            ? user.is_admin
+              ? "Approve testimonials before they appear publicly."
+              : "Share your learning experience and track its moderation status."
+            : workspace === "payments"
+              ? "Check each transfer carefully and keep every learner in the loop."
+              : workspace === "calendar"
+                ? "Close dates when classes cannot be scheduled, and reopen them when available."
+                : workspace === "referral"
+                  ? "Generate single-use or batch 10% referral codes and track every redemption."
+                : workspace === "tutor-profiles"
+                  ? user.is_admin
+                    ? "View and update a tutor's public profile."
+                    : "Keep your tutor introduction and achievements up to date."
+                : `Welcome, ${user.nama}. Complete each step to arrange your learning sessions.`;
 
   return (
-    <main className="page-shell">
-      <header className="topbar">
-        <div className="brand-group">
+    <main
+      className={user
+        ? `page-shell page-shell-dashboard${user.is_tutor && workspace === "modules" ? " tutor-desk-view" : ""}`
+        : showAuthCard
+          ? "page-shell page-shell-auth-screen"
+          : "page-shell page-shell-ref-landing"}
+    >
+      {!user && showAuthCard && (
+        <header className="topbar auth-screen-topbar">
           <button
-            className="brand"
             type="button"
-            aria-label="Replay the LOGIX integral x logo animation"
-            onClick={replayLogo}
+            className="ref-back-home-btn"
+            onClick={() => setShowAuthCard(false)}
           >
-            <svg
-              key={logoReplay}
-              className="brand-logo play"
-              viewBox="170 440 1230 620"
-              role="img"
-              aria-labelledby="header-logo-title"
-            >
-              <title id="header-logo-title">LOGIX Education</title>
-              <g className="logo-integral">
-                <path d="M540 466C585 462 610 495 598 528C588 552 555 550 546 536C538 522 544 505 530 497C512 490 488 515 468 565C430 660 400 760 365 840C335 910 295 953 250 952C212 951 190 922 199 892C207 868 245 868 254 890C260 906 258 922 272 922C292 920 315 868 340 790C380 680 412 590 444 528C468 488 505 466 540 466Z" />
-              </g>
-              <g className="logo-radical">
-                <path pathLength="1" d="M420 828L510 915L625 612L1215 608" />
-              </g>
-              <text className="logo-letters" x="640" y="860" textLength="445" lengthAdjust="spacingAndGlyphs">ogı</text>
-              <g
-                key={logoXSpin}
-                className={logoXSpin ? "logo-x spin" : "logo-x"}
-                data-logo-x
-              >
-                <text x="1112" y="858">x</text>
-              </g>
-              <text className="logo-education" x="583" y="1026" textLength="435" lengthAdjust="spacing">education</text>
-            </svg>
+            ← Back
           </button>
+        </header>
+      )}
+
+      {checkingSession ? (
+        <div className="auth-layout">
+          <p className="session-check">Checking your session...</p>
         </div>
-        <span className="environment-label">STUDENT PORTAL</span>
-      </header>
-
-      <div className={user ? "auth-layout catalog-layout" : "auth-layout"}>
-        <section
-          className={user ? "catalog-panel" : "auth-panel"}
-          aria-labelledby={user ? "catalog-title" : "auth-title"}
+      ) : user ? (
+        <AppShell
+          user={user}
+          workspace={workspace}
+          menuItems={appMenuItems}
+          onNavigate={navigateWorkspace}
+          onSignOut={signOut}
+          title={dashboardTitle}
+          description={dashboardDescription}
+          logoReplay={logoReplay}
+          logoXSpin={logoXSpin}
+          onReplayLogo={replayLogo}
+          footer={(
+            <footer className="page-footer">
+              <span>© LOGIX Education</span>
+              <span>Making complex topics simple with logix</span>
+            </footer>
+          )}
         >
-          {checkingSession ? (
-            <p className="session-check">Checking your session...</p>
-          ) : user ? (
+        <div className="auth-layout catalog-layout">
+          <section className="catalog-panel" aria-labelledby="catalog-title">
             <div className="catalog-content">
-              <div className="catalog-heading">
-                <span className="eyebrow"><span className="status-dot" /> YOUR LOGIX LEARNING SPACE</span>
-                <div className="catalog-heading-row">
-                  <div>
-                    <h1 id="catalog-title">
-                      {workspace === "modules"
-                        ? user.is_tutor ? "Your tutor desk." : "Your learning library."
-                        : workspace === "registrations"
-                          ? "Your registrations."
-                        : workspace === "attendance"
-                          ? user.is_admin
-                            ? "Attendance oversight."
-                            : user.is_tutor ? "Class attendance." : "Your attendance."
-                        : workspace === "reviews"
-                          ? user.is_admin ? "Review moderation." : "Your reviews."
-                        : workspace === "payments"
-                          ? "Payment verification."
-                          : workspace === "calendar"
-                            ? "Calendar management."
-                          : step < 7
-                            ? "Plan your learning."
-                            : "Your registration is ready."}
-                    </h1>
-                    <p className="panel-description">
-                      {workspace === "modules"
-                        ? user.is_tutor
-                          ? "Your teaching materials and confirmed classes."
-                          : "Your paid classes, organized into focused study materials."
-                        : workspace === "registrations"
-                          ? "Review every booking, payment deadline, and proof status in one place."
-                        : workspace === "attendance"
-                          ? user.is_admin
-                            ? "Review attendance records across confirmed classes."
-                            : user.is_tutor
-                              ? "Record and update attendance for your confirmed sessions."
-                              : "Check attendance for your class sessions."
-                        : workspace === "reviews"
-                          ? user.is_admin
-                            ? "Approve testimonials before they appear publicly."
-                            : "Share your learning experience and track its moderation status."
-                        : workspace === "payments"
-                          ? "Check each transfer carefully and keep every learner in the loop."
-                          : workspace === "calendar"
-                            ? "Close dates when classes cannot be scheduled, and reopen them when available."
-                            : `Welcome, ${user.nama}. Complete each step to arrange your learning sessions.`}
-                    </p>
-                  </div>
-                  <button className="button-secondary sign-out-button" type="button" onClick={signOut}>
-                    Sign out
-                  </button>
-                </div>
-              </div>
-
-              <nav className="workspace-nav" aria-label="Learning space">
-                {!user.is_admin && !user.is_tutor && (
-                  <button
-                    type="button"
-                    className={workspace === "booking" ? "workspace-tab active" : "workspace-tab"}
-                    aria-current={workspace === "booking" ? "page" : undefined}
-                    onClick={() => setWorkspace("booking")}
-                  >
-                    <span aria-hidden="true">✦</span> Book a class
-                  </button>
-                )}
-                {!user.is_admin && !user.is_tutor && (
-                  <button
-                    type="button"
-                    className={workspace === "registrations" ? "workspace-tab active" : "workspace-tab"}
-                    aria-current={workspace === "registrations" ? "page" : undefined}
-                    onClick={() => setWorkspace("registrations")}
-                  >
-                    <span aria-hidden="true">▣</span> My registrations
-                  </button>
-                )}
-                {!user.is_admin && !user.is_tutor && (
-                  <>
-                    <button
-                      type="button"
-                      className={workspace === "attendance" ? "workspace-tab active" : "workspace-tab"}
-                      aria-current={workspace === "attendance" ? "page" : undefined}
-                      onClick={() => setWorkspace("attendance")}
-                    >
-                      <span aria-hidden="true">✓</span> My attendance
-                    </button>
-                    <button
-                      type="button"
-                      className={workspace === "reviews" ? "workspace-tab active" : "workspace-tab"}
-                      aria-current={workspace === "reviews" ? "page" : undefined}
-                      onClick={() => setWorkspace("reviews")}
-                    >
-                      <span aria-hidden="true">★</span> My reviews
-                    </button>
-                  </>
-                )}
-                {(!user.is_admin || user.is_tutor) && (
-                  <button
-                    type="button"
-                    className={workspace === "modules" ? "workspace-tab active" : "workspace-tab"}
-                    aria-current={workspace === "modules" ? "page" : undefined}
-                    onClick={() => setWorkspace("modules")}
-                  >
-                    <span aria-hidden="true">▤</span> {user.is_tutor ? "Tutor desk" : "My modules"}
-                  </button>
-                )}
-                {(user.is_admin || user.is_tutor) && (
-                  <button
-                    type="button"
-                    className={workspace === "attendance" ? "workspace-tab active" : "workspace-tab"}
-                    aria-current={workspace === "attendance" ? "page" : undefined}
-                    onClick={() => setWorkspace("attendance")}
-                  >
-                    <span aria-hidden="true">✓</span> {user.is_admin ? "Attendance review" : "Attendance"}
-                  </button>
-                )}
-                {user.is_tutor && (
-                  <button
-                    type="button"
-                    className={workspace === "availability" ? "workspace-tab active" : "workspace-tab"}
-                    aria-current={workspace === "availability" ? "page" : undefined}
-                    onClick={() => setWorkspace("availability")}
-                  >
-                    <span aria-hidden="true">◷</span> My availability
-                  </button>
-                )}
-                {user.is_admin && (
-                  <>
-                    <button
-                      type="button"
-                      className={workspace === "calendar" ? "workspace-tab active" : "workspace-tab"}
-                      aria-current={workspace === "calendar" ? "page" : undefined}
-                      onClick={() => setWorkspace("calendar")}
-                    >
-                      <span aria-hidden="true">▦</span> Manage calendar
-                    </button>
-                    <button
-                      type="button"
-                      className={workspace === "payments" ? "workspace-tab active" : "workspace-tab"}
-                      aria-current={workspace === "payments" ? "page" : undefined}
-                      onClick={() => {
-                        setPaymentNotice("");
-                        setWorkspace("payments");
-                      }}
-                    >
-                      <span aria-hidden="true">◉</span> Payment review
-                    </button>
-                    <button
-                      type="button"
-                      className={workspace === "reviews" ? "workspace-tab active" : "workspace-tab"}
-                      aria-current={workspace === "reviews" ? "page" : undefined}
-                      onClick={() => setWorkspace("reviews")}
-                    >
-                      <span aria-hidden="true">★</span> Review moderation
-                    </button>
-                  </>
-                )}
-              </nav>
-
-              {workspace === "booking" && !user.is_admin && !user.is_tutor ? (
+              {workspace === "tutor-profiles" ? (
+                <TutorProfiles isAdmin={user.is_admin} isTutor={user.is_tutor} />
+              ) : workspace === "booking" && !user.is_admin && !user.is_tutor ? (
                 <>
               <nav className="flow-progress" aria-label="Registration steps">
                 {FLOW_STEPS.map((label, index) => {
@@ -2518,24 +3062,61 @@ function App() {
                     <p className="form-message error" role="alert">{courseError}</p>
                   ) : catalogLoading ? (
                     <p className="catalog-state">Loading available subjects...</p>
-                  ) : courses.length ? (
-                    <div className="course-grid">
-                      {courses.map((course) => {
-                        const selected = selectedCourseCodes.includes(course.kode_mk);
-                        return (
-                          <button
-                            key={course.kode_mk}
-                            className={selected ? "course-card selected" : "course-card"}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => toggleCourse(course.kode_mk)}
-                          >
-                            <span className="course-code">{course.kode_mk}</span>
-                            <span className="course-name">{course.nama_mk}</span>
-                            <span className="course-check" aria-hidden="true">{selected ? "✓" : "+"}</span>
-                          </button>
-                        );
-                      })}
+                  ) : groupedCourses.length ? (
+                    <div className="course-categories-wrap">
+                      {groupedCourses.map((group) => (
+                        <div key={group.key} className="course-table-panel">
+                          <div className="course-table-topbar">
+                            <div className="course-table-title-wrap">
+                              <h3 className="course-table-title">{group.title}</h3>
+                            </div>
+                            <span className="course-table-meta">
+                              {group.items.length} {group.items.length === 1 ? "subject" : "subjects"} available
+                            </span>
+                          </div>
+
+                          <div className="course-table-header-row" aria-hidden="true">
+                            <span className="col-code">Course Code</span>
+                            <span className="col-name">Subject</span>
+                            <span className="col-level">Level</span>
+                            <span className="col-action">Status</span>
+                          </div>
+
+                          <div className="course-table-body" role="group" aria-label={`Available courses for ${group.title}`}>
+                            {group.items.map((course) => {
+                              const selected = selectedCourseCodes.includes(course.kode_mk);
+                              const level = getCourseLevel(course.kode_mk);
+                              return (
+                                <button
+                                  key={course.kode_mk}
+                                  className={selected ? "course-table-row selected" : "course-table-row"}
+                                  type="button"
+                                  role="checkbox"
+                                  aria-checked={selected}
+                                  onClick={() => toggleCourse(course.kode_mk)}
+                                >
+                                  <span className="col-code">
+                                    <span className="course-code-pill">{course.kode_mk}</span>
+                                  </span>
+                                  <span className="col-name">
+                                    <strong>{course.nama_mk}</strong>
+                                  </span>
+                                  <span className="col-level">
+                                    <span className={level === "PPKU" ? "course-level-badge ppku" : "course-level-badge dept"}>
+                                      {level}
+                                    </span>
+                                  </span>
+                                  <span className="col-action">
+                                    <span className={selected ? "course-select-pill selected" : "course-select-pill"}>
+                                      {selected ? "✓ Selected" : "+ Select"}
+                                    </span>
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   ) : (
                     <p className="catalog-state">No subjects are available right now.</p>
@@ -2565,9 +3146,8 @@ function App() {
                         return (
                           <article className="course-tutor-card" key={code}>
                             <div className="course-tutor-heading">
-                              <span className="course-tutor-code">{code}</span>
                               <div>
-                                <span className="section-kicker">SUBJECT {selectedCourseCodes.indexOf(code) + 1}</span>
+                                <span className="course-tutor-code">{code}</span>
                                 <h3>{course?.nama_mk ?? code}</h3>
                               </div>
                               <span className={choice.tutorNim ? "course-choice-status complete" : "course-choice-status"}>
@@ -2579,10 +3159,11 @@ function App() {
                                 {courseTutors.map((tutor) => {
                                   const selected = choice.tutorNim === tutor.nim;
                                   return (
-                                    <button
+                                    <div
                                       key={tutor.nim}
-                                      className={selected ? "course-tutor-option selected" : "course-tutor-option"}
-                                      type="button"
+                                      className={selected ? "tutor-select-card selected" : "tutor-select-card"}
+                                      role="button"
+                                      tabIndex={0}
                                       aria-pressed={selected}
                                       onClick={() => {
                                         updateCourseChoice(code, (current) => ({
@@ -2594,18 +3175,49 @@ function App() {
                                         setCalendarDays([]);
                                         setCalendarSlots([]);
                                       }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter" || e.key === " ") {
+                                          e.preventDefault();
+                                          updateCourseChoice(code, (current) => ({
+                                            ...current,
+                                            tutorNim: selected ? null : tutor.nim,
+                                            slots: selected ? [] : current.slots,
+                                          }));
+                                          setSelectedDate("");
+                                          setCalendarDays([]);
+                                          setCalendarSlots([]);
+                                        }
+                                      }}
                                     >
-                                      <span className="tutor-avatar" aria-hidden="true">
-                                        {tutor.nama.trim().charAt(0).toUpperCase()}
-                                      </span>
-                                      <span className="tutor-info">
-                                        <strong>{tutor.nama}</strong>
-                                        <span>{tutor.prodi}</span>
-                                      </span>
-                                      <span className="course-tutor-check" aria-hidden="true">
-                                        {selected ? "✓" : "+"}
-                                      </span>
-                                    </button>
+                                      <div className="tutor-card-main">
+                                        <div className="tutor-avatar" aria-hidden="true">
+                                          {tutor.foto_url ? (
+                                            <img src={apiMediaUrl(tutor.foto_url)} alt="" />
+                                          ) : (
+                                            tutor.nama.trim().charAt(0).toUpperCase()
+                                          )}
+                                        </div>
+                                        <div className="tutor-card-meta">
+                                          <strong>{tutor.nama}</strong>
+                                          <span className="tutor-prodi-tag">{tutor.prodi}</span>
+                                        </div>
+                                      </div>
+                                      <div className="tutor-card-footer">
+                                        <button
+                                          className="tutor-view-profile-btn"
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setSelectedTutorProfile(tutor);
+                                          }}
+                                        >
+                                          View Profile ↗
+                                        </button>
+                                        <span className={selected ? "tutor-status-pill selected" : "tutor-status-pill"}>
+                                          {selected ? "✓ Selected" : "+ Select Tutor"}
+                                        </span>
+                                      </div>
+                                    </div>
                                   );
                                 })}
                               </div>
@@ -2634,25 +3246,49 @@ function App() {
                     <p className="catalog-state">Loading packages...</p>
                   ) : (
                     <>
-                      <div className="package-grid" role="group" aria-label="Choose group size">
-                        {packageTypes.map((item) => (
-                          <button
-                            key={item.tipe_paket_id}
-                            className={selectedPackageTypeId === item.tipe_paket_id ? "package-card selected" : "package-card"}
-                            type="button"
-                            aria-pressed={selectedPackageTypeId === item.tipe_paket_id}
-                            onClick={() => {
-                              setSelectedPackageTypeId(item.tipe_paket_id);
-                              setExtraParticipants((current) => current.slice(0, item.maks_peserta - 1));
-                            }}
-                          >
-                            <strong>{item.nama_tipe}</strong>
-                            <span>{item.min_peserta === item.maks_peserta
-                              ? `${item.min_peserta} participant${item.min_peserta === 1 ? "" : "s"}`
-                              : `${item.min_peserta}–${item.maks_peserta} participants`}</span>
-                            <span>From {formatPrice(item.tarif_per_sesi)} / session / person</span>
-                          </button>
-                        ))}
+                      <div className="class-tier-panel" role="group" aria-label="Choose class format">
+                        <div className="class-tier-topbar">
+                          <span className="section-kicker">CLASS FORMAT & GROUP SIZE</span>
+                          <span className="class-tier-meta">Choose 1-on-1 private tutoring or a group class</span>
+                        </div>
+                        <div className="class-tier-list">
+                          {packageTypes.filter((item) => item.tipe_paket_id <= 4).map((item) => {
+                            const selected = selectedPackageTypeId === item.tipe_paket_id;
+                            const isPrivate = item.maks_peserta === 1;
+                            return (
+                              <button
+                                key={item.tipe_paket_id}
+                                className={selected ? "class-tier-row selected" : "class-tier-row"}
+                                type="button"
+                                role="radio"
+                                aria-checked={selected}
+                                onClick={() => {
+                                  setSelectedPackageTypeId(item.tipe_paket_id);
+                                  setExtraParticipants((current) => current.slice(0, item.maks_peserta - 1));
+                                }}
+                              >
+                                <div className="col-tier-badge">
+                                  <span className={isPrivate ? "tier-icon-badge private" : "tier-icon-badge group"}>
+                                    {renderTierPersonIcons(item.maks_peserta)}
+                                  </span>
+                                  <div>
+                                    <strong>{formatPackageTierName(item.nama_tipe)}</strong>
+                                    <small>{isPrivate ? "Personal 1-on-1 tutoring" : `${item.min_peserta}–${item.maks_peserta} students collaborative`}</small>
+                                  </div>
+                                </div>
+                                <div className="col-tier-price">
+                                  <span className="tier-price-val">{formatPrice(item.tarif_per_sesi)}</span>
+                                  <small>/ session / student</small>
+                                </div>
+                                <div className="col-tier-action">
+                                  <span className={selected ? "tier-select-pill selected" : "tier-select-pill"}>
+                                    {selected ? "✓ Selected" : "+ Select"}
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       {selectedCourseCodes.map((code) => {
@@ -2661,136 +3297,188 @@ function App() {
                         const selectedSessionPackage = courseSessionPackage(code);
                         const courseModules = moduleCatalog.filter((module) => module.kode_mk === code);
                         return (
-                          <section className="session-mode-section" key={code} aria-labelledby={`package-${code}`}>
-                            <div className="catalog-section-heading">
-                              <div>
-                                <span className="section-kicker">{code}</span>
-                                <h2 id={`package-${code}`}>{course?.nama_mk ?? code}</h2>
+                          <div className="subject-config-panel" key={code} aria-labelledby={`package-${code}`}>
+                            <div className="subject-config-topbar">
+                              <div className="subject-config-title-wrap">
+                                <h3 id={`package-${code}`}>{course?.nama_mk ?? code}</h3>
                               </div>
-                              <span className="selection-count">
+                              <span className="subject-config-meta">
                                 {selectedSessionPackage
-                                  ? `${selectedSessionPackage.jumlah_sesi} sessions`
+                                  ? `${selectedSessionPackage.jumlah_sesi} ${selectedSessionPackage.jumlah_sesi === 1 ? "session" : "sessions"} configured`
                                   : "Package not selected"}
                               </span>
                             </div>
-                            <div className="session-mode-grid" role="group" aria-label={`Choose learning style for ${course?.nama_mk ?? code}`}>
-                              {([
-                                ["reguler", "Regular", "Build a broad learning plan across the sessions."],
-                                ["paham", "Paham", "Choose a focused learning path for the sessions."],
-                              ] as const).map(([mode, label, description]) => (
-                                <button
-                                  key={mode}
-                                  className={choice.mode === mode ? "session-mode-card selected" : "session-mode-card"}
-                                  type="button"
-                                  aria-pressed={choice.mode === mode}
-                                  onClick={() => chooseSessionMode(code, mode)}
-                                >
-                                  <span className="session-mode-marker" aria-hidden="true">
-                                    {mode === "reguler" ? "↗" : "◎"}
-                                  </span>
-                                  <span className="session-mode-copy">
-                                    <strong>{label}</strong>
-                                    <span>{description}</span>
-                                  </span>
-                                  <span className="session-mode-check" aria-hidden="true">
-                                    {choice.mode === mode ? "✓" : ""}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                            {choice.mode && (
-                              <div className="session-count-section">
-                                <div className="catalog-section-heading">
-                                  <div>
-                                    <span className="section-kicker">SESSION PACKAGE · {choice.mode.toUpperCase()}</span>
-                                    <h3>Choose the number of sessions</h3>
-                                  </div>
+
+                            <div className="subject-config-content">
+                              {/* 1. Learning Style Switcher */}
+                              <div className="config-section">
+                                <div className="config-section-label">
+                                  <span>1. LEARNING STYLE</span>
+                                  <small>Select curriculum depth for this subject</small>
                                 </div>
-                                <div className="package-grid" role="group" aria-label={`Choose session package for ${course?.nama_mk ?? code}`}>
-                                  {sessionPackages.filter((item) => item.mode === choice.mode).map((item) => (
-                                    <button
-                                      key={item.paket_sesi_id}
-                                      className={choice.sessionPackageId === item.paket_sesi_id ? "package-card selected" : "package-card"}
-                                      type="button"
-                                      aria-pressed={choice.sessionPackageId === item.paket_sesi_id}
-                                      onClick={() => {
-                                        updateCourseChoice(code, (current) => ({
-                                          ...current,
-                                          sessionPackageId: item.paket_sesi_id,
-                                          moduleIds: current.sessionPackageId === item.paket_sesi_id ? current.moduleIds : [],
-                                          slots: current.sessionPackageId === item.paket_sesi_id ? current.slots : [],
-                                        }));
-                                        setFlowError("");
-                                      }}
-                                    >
-                                      <strong>{item.jumlah_sesi} session{item.jumlah_sesi === 1 ? "" : "s"}</strong>
-                                      <span>{item.jumlah_materi} study material{item.jumlah_materi === 1 ? "" : "s"}</span>
-                                    </button>
-                                  ))}
+
+                                <div className="segmented-mode-bar" role="tablist" aria-label={`Choose learning style for ${course?.nama_mk ?? code}`}>
+                                  {([
+                                    [
+                                      "reguler",
+                                      "Regular Mode",
+                                      "Regular Mode is designed for students who want to learn at a fast pace. This mode covers up to 2–3 sub-topics.",
+                                    ],
+                                    [
+                                      "paham",
+                                      "Focus Mode",
+                                      "Focus Mode is designed for students who want to strengthen 1 specific sub-topic. This mode gives you the flexibility to do more practice exercises within 2 hours.",
+                                    ],
+                                  ] as const).map(([mode, label, description]) => {
+                                    const active = choice.mode === mode;
+                                    return (
+                                      <button
+                                        key={mode}
+                                        className={active ? "segmented-mode-btn active" : "segmented-mode-btn"}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={active}
+                                        onClick={() => chooseSessionMode(code, mode)}
+                                      >
+                                        <span className="mode-btn-head">
+                                          <span className="mode-btn-icon" aria-hidden="true">{mode === "reguler" ? "↗" : "◎"}</span>
+                                          <span className="mode-btn-text">{label}</span>
+                                          {active && <span className="mode-btn-indicator" aria-hidden="true">✓</span>}
+                                        </span>
+                                        <span className="mode-btn-desc">{description}</span>
+                                      </button>
+                                    );
+                                  })}
                                 </div>
-                                {sessionPackages.every((item) => item.mode !== choice.mode) && (
-                                  <p className="catalog-state">No packages are available for this learning style.</p>
-                                )}
                               </div>
-                            )}
-                            {selectedSessionPackage && (
-                              <section className="material-selection" aria-labelledby={`materials-${code}`}>
-                                <div className="catalog-section-heading">
-                                  <div>
-                                    <span className="section-kicker">MATCH YOUR SESSIONS</span>
-                                    <h3 id={`materials-${code}`}>Choose study materials</h3>
+
+                              {/* 2. Session Count Table */}
+                              {choice.mode && (
+                                <div className="config-section">
+                                  <div className="config-section-label">
+                                    <span>2. NUMBER OF SESSIONS · {choice.mode === "paham" ? "FOCUS" : "REGULAR"}</span>
+                                    <small>Select the total hours of tutoring for this subject</small>
                                   </div>
-                                  <span className="selection-count">
-                                    {choice.moduleIds.length} / {selectedSessionPackage.jumlah_materi} selected
-                                  </span>
-                                </div>
-                                <p className="catalog-state">
-                                  Choose the specific sub-topics you want for {course?.nama_mk ?? code}.
-                                </p>
-                                {moduleCatalogError ? (
-                                  <p className="form-message error" role="alert">{moduleCatalogError}</p>
-                                ) : moduleCatalogLoading ? (
-                                  <p className="catalog-state">Loading study materials...</p>
-                                ) : courseModules.length ? (
-                                  <div className="material-option-grid" role="group" aria-label={`Choose study materials for ${course?.nama_mk ?? code}`}>
-                                    {courseModules.map((module) => {
-                                      const selectedIndex = choice.moduleIds.indexOf(module.modul_id);
-                                      const selected = selectedIndex !== -1;
-                                      const limitReached = choice.moduleIds.length >= selectedSessionPackage.jumlah_materi;
-                                      return (
-                                        <button
-                                          key={module.modul_id}
-                                          className={selected ? "material-option selected" : "material-option"}
-                                          type="button"
-                                          aria-pressed={selected}
-                                          disabled={!selected && limitReached}
-                                          onClick={() => toggleModuleSelection(code, module.modul_id)}
-                                        >
-                                          <span className="material-option-number">
-                                            {selected ? String(selectedIndex + 1).padStart(2, "0") : "＋"}
-                                          </span>
-                                          <span className="material-option-copy">
-                                            <strong>{module.sub_materi}</strong>
-                                            <span>
-                                              {selected ? `Session ${materialSessionNumber(code, selectedIndex)} · ` : ""}
-                                              {module.kode_mk} · {module.nama_mk}
+
+                                  <div className="session-options-table" role="group" aria-label={`Session packages for ${course?.nama_mk ?? code}`}>
+                                    <div className="session-options-header" aria-hidden="true">
+                                      <span className="col-opt-count">Sessions</span>
+                                      <span className="col-opt-duration">Duration</span>
+                                      <span className="col-opt-topics">Study Topics Covered</span>
+                                      <span className="col-opt-action">Status</span>
+                                    </div>
+
+                                    <div className="session-options-body">
+                                      {sessionPackages.filter((item) => item.mode === choice.mode).map((item) => {
+                                        const selected = choice.sessionPackageId === item.paket_sesi_id;
+                                        const sessionWord = item.jumlah_sesi === 1 ? "Session" : "Sessions";
+                                        const totalMins = item.jumlah_sesi * 120;
+                                        const hours = totalMins / 60;
+                                        return (
+                                          <button
+                                            key={item.paket_sesi_id}
+                                            className={selected ? "session-option-row selected" : "session-option-row"}
+                                            type="button"
+                                            role="checkbox"
+                                            aria-checked={selected}
+                                            onClick={() => {
+                                              updateCourseChoice(code, (current) => ({
+                                                ...current,
+                                                sessionPackageId: item.paket_sesi_id,
+                                                moduleIds: current.sessionPackageId === item.paket_sesi_id ? current.moduleIds : [],
+                                                slots: current.sessionPackageId === item.paket_sesi_id ? current.slots : [],
+                                              }));
+                                              setFlowError("");
+                                            }}
+                                          >
+                                            <span className="col-opt-count">
+                                              <strong>{item.jumlah_sesi} {sessionWord}</strong>
                                             </span>
-                                          </span>
-                                          <span className="material-option-check" aria-hidden="true">
-                                            {selected ? "✓" : ""}
-                                          </span>
-                                        </button>
-                                      );
-                                    })}
+                                            <span className="col-opt-duration">
+                                              {totalMins} mins ({hours} hrs total · 120m/sess)
+                                            </span>
+                                            <span className="col-opt-topics">
+                                              <span className="topics-pill">{item.jumlah_materi} study topics</span>
+                                            </span>
+                                            <span className="col-opt-action">
+                                              <span className={selected ? "session-select-pill selected" : "session-select-pill"}>
+                                                {selected ? "✓ Selected" : "+ Select"}
+                                              </span>
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
                                   </div>
-                                ) : (
-                                  <p className="catalog-state">
-                                    No study materials are listed for this subject yet. Please contact the LOGIX administrator.
-                                  </p>
-                                )}
-                              </section>
-                            )}
-                          </section>
+
+                                  {sessionPackages.every((item) => item.mode !== choice.mode) && (
+                                    <p className="catalog-state">No packages are available for this learning style.</p>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* 3. Study Topics Checklist */}
+                              {selectedSessionPackage && (
+                                <div className="config-section">
+                                  <div className="config-section-label-split">
+                                    <div>
+                                      <span>3. STUDY TOPICS ({choice.moduleIds.length}/{selectedSessionPackage.jumlah_materi} SELECTED)</span>
+                                      <small>Choose the exact sub-topics for your sessions</small>
+                                    </div>
+                                    <span className="selection-count">
+                                      {choice.moduleIds.length} / {selectedSessionPackage.jumlah_materi} selected
+                                    </span>
+                                  </div>
+
+                                  {moduleCatalogError ? (
+                                    <p className="form-message error" role="alert">{moduleCatalogError}</p>
+                                  ) : moduleCatalogLoading ? (
+                                    <p className="catalog-state">Loading study materials...</p>
+                                  ) : courseModules.length ? (
+                                    <div className="topics-checklist" role="group" aria-label={`Choose study materials for ${course?.nama_mk ?? code}`}>
+                                      {courseModules.map((module) => {
+                                        const selectedIndex = choice.moduleIds.indexOf(module.modul_id);
+                                        const selected = selectedIndex !== -1;
+                                        const limitReached = choice.moduleIds.length >= selectedSessionPackage.jumlah_materi;
+                                        return (
+                                          <button
+                                            key={module.modul_id}
+                                            className={selected ? "topic-row selected" : "topic-row"}
+                                            type="button"
+                                            role="checkbox"
+                                            aria-checked={selected}
+                                            disabled={!selected && limitReached}
+                                            onClick={() => toggleModuleSelection(code, module.modul_id)}
+                                          >
+                                            <span className="col-topic-idx">
+                                              {selected ? (
+                                                <span className="topic-sess-tag">Session {selectedIndex + 1}</span>
+                                              ) : (
+                                                <span className="topic-unsel-tag">+</span>
+                                              )}
+                                            </span>
+                                            <span className="col-topic-name">
+                                              <strong>{module.sub_materi}</strong>
+                                              <small>{module.kode_mk} · {module.nama_mk}</small>
+                                            </span>
+                                            <span className="col-topic-action">
+                                              <span className={selected ? "topic-check-pill selected" : "topic-check-pill"}>
+                                                {selected ? "✓ Added" : "+ Add"}
+                                              </span>
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <p className="catalog-state">
+                                      No study materials are listed for this subject yet. Please contact the LOGIX administrator.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         );
                       })}
 
@@ -2808,7 +3496,7 @@ function App() {
                           {extraParticipants.map((participant, index) => (
                             <div className="participant-card" key={index}>
                               <strong>Participant {index + 2}</strong>
-                              <label>Student ID
+                              <label>Student ID (NIM)
                                 <input required value={participant.nim} onChange={(event) => updateParticipant(index, "nim", event.target.value)} />
                               </label>
                               <label>Full name
@@ -2837,9 +3525,10 @@ function App() {
                               ])}
                             >Add participant</button>
                           )}
-                          <label className="referral-field">Referral code (optional)
-                            <input value={referralCode} onChange={(event) => setReferralCode(event.target.value)} maxLength={50} />
-                          </label>
+                          {renderReferralInput(
+                            "referral-step3-input",
+                            "Referral codes (optional · 10% OFF per participant seat)",
+                          )}
                         </div>
                       )}
                     </>
@@ -2851,189 +3540,481 @@ function App() {
                 <section className="catalog-section" aria-labelledby="schedule-title">
                   <div className="catalog-section-heading">
                     <div>
-                      <span className="section-kicker">STEP 04</span>
-                      <h2 id="schedule-title">Choose sessions for each subject</h2>
+                      <span className="section-kicker">STEP 04 · SCHEDULE SESSIONS</span>
+                      <h2 id="schedule-title">Choose sessions for your classes</h2>
                     </div>
                     <span className="selection-count">
-                      {selectedCourseCodes.reduce((total, code) => total + courseChoice(code).slots.length, 0)} / {selectedCourseCodes.reduce((total, code) => total + (courseSessionPackage(code)?.jumlah_sesi ?? 0), 0)} selected
+                      {selectedCourseCodes.reduce((total, code) => total + courseChoice(code).slots.length, 0)} / {selectedCourseCodes.reduce((total, code) => total + (courseSessionPackage(code)?.jumlah_sesi ?? 0), 0)} sessions selected
                     </span>
                   </div>
-                  <div className="schedule-course-tabs" role="tablist" aria-label="Select a subject to schedule">
-                    {selectedCourseCodes.map((code) => {
-                      const course = courses.find((item) => item.kode_mk === code);
-                      const choice = courseChoice(code);
-                      const required = courseSessionPackage(code)?.jumlah_sesi ?? 0;
-                      const complete = required > 0 && choice.slots.length === required;
-                      return (
-                        <button
-                          key={code}
-                          id={`schedule-tab-${code}`}
-                          className={[
-                            "schedule-course-tab",
-                            scheduleCourseCode === code ? "active" : "",
-                            complete ? "complete" : "",
-                          ].filter(Boolean).join(" ")}
-                          type="button"
-                          role="tab"
-                          aria-selected={scheduleCourseCode === code}
-                          onClick={() => {
-                            setScheduleCourseCode(code);
-                            setSelectedDate("");
-                            setCalendarDays([]);
-                            setCalendarSlots([]);
-                            setCalendarError("");
-                          }}
-                        >
-                          <span className="schedule-course-tab-top">
-                            <span className="schedule-course-code">{code}</span>
-                            <span className="schedule-course-progress">{choice.slots.length}/{required}</span>
-                          </span>
-                          <strong>{course?.nama_mk ?? code}</strong>
-                          <span>{tutors.find((tutor) => tutor.nim === choice.tutorNim)?.nama ?? "Tutor belum dipilih"}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="schedule-course-summary">
-                    <span className="schedule-summary-icon" aria-hidden="true">◷</span>
-                    <p>
-                      <strong>{courses.find((course) => course.kode_mk === scheduleCourseCode)?.nama_mk ?? "Subject"} schedule</strong>
-                      <span>
-                        Tutor {tutors.find((tutor) => tutor.nim === activeScheduleTutorNim)?.nama ?? "—"} ·
-                        {" "}{activeScheduleChoice?.slots.length ?? 0} of {activeSchedulePackage?.jumlah_sesi ?? 0} sessions selected.
-                        {" "}Each session lasts two hours.
-                      </span>
-                    </p>
-                  </div>
-                  {calendarError && <p className="form-message error" role="alert">{calendarError}</p>}
-                  <div className="calendar-month">
-                    <h3>{calendarMonthLabel}</h3>
-                    <div className="calendar-controls">
-                      <button
-                        type="button"
-                        className="button-secondary calendar-today"
-                        onClick={() => {
-                          const today = new Date();
-                          setCalendarMonth(new Date(today.getFullYear(), today.getMonth(), 1));
-                          setSelectedDate(todayString);
-                        }}
-                      >Today</button>
-                      <button
-                        type="button"
-                        className="button-secondary calendar-arrow"
-                        aria-label="Previous month"
-                        disabled={calendarMonth.getFullYear() === new Date().getFullYear()
-                          && calendarMonth.getMonth() <= new Date().getMonth()}
-                        onClick={() => {
-                          setCalendarMonth((month) => new Date(month.getFullYear(), month.getMonth() - 1, 1));
-                          setSelectedDate("");
-                        }}
-                      >‹</button>
-                      <button
-                        type="button"
-                        className="button-secondary calendar-arrow"
-                        aria-label="Next month"
-                        onClick={() => {
-                          setCalendarMonth((month) => new Date(month.getFullYear(), month.getMonth() + 1, 1));
-                          setSelectedDate("");
-                        }}
-                      >›</button>
-                    </div>
-                  </div>
-                  <div className="month-calendar" role="grid" aria-label={`Tutor availability for ${calendarMonthLabel}`}>
-                    {WEEKDAYS.map((day) => (
-                      <div className="calendar-weekday" role="columnheader" key={day}>{day}</div>
-                    ))}
-                    {calendarGridDates.map((date) => {
-                      const dateString = formatDate(date);
-                      const inMonth = date.getMonth() === calendarMonth.getMonth();
-                      const calendarDay = calendarDays.find((day) => day.tanggal === dateString);
-                      const available = (calendarDay?.slot_bebas ?? 0) > 0;
-                      return (
-                        <button
-                          key={dateString}
-                          className={[
-                            "calendar-day",
-                            inMonth ? "" : "outside-month",
-                            selectedDate === dateString ? "selected" : "",
-                            dateString === todayString ? "today" : "",
-                          ].filter(Boolean).join(" ")}
-                          type="button"
-                          role="gridcell"
-                          aria-label={`${date.toLocaleDateString("id-ID", { dateStyle: "full" })}${available ? `, ${calendarDay?.slot_bebas} start times available` : ", unavailable"}`}
-                          aria-pressed={selectedDate === dateString}
-                          disabled={!inMonth || dateString < todayString || !available || calendarDaysLoading}
-                          onClick={() => {
-                            setSelectedDate(dateString);
-                            setCalendarError("");
-                          }}
-                        >
-                          <span className="calendar-day-number">{date.getDate()}</span>
-                          {calendarDaysLoading ? (
-                            <span className="calendar-loading-mark" aria-hidden="true" />
-                          ) : calendarDay?.rentang_tersedia.map((range) => (
-                            <span className="calendar-availability" key={`${range.awal}-${range.akhir}`}>
-                              {range.awal.slice(0, 5)}–{range.akhir.slice(0, 5)}
+
+                  {/* 1. Multiple Different Tutors: Show Tutor Calendar Switcher Cards */}
+                  {tutorScheduleGroups.length > 1 && (
+                    <div className="tutor-calendar-switcher" role="tablist" aria-label="Select tutor calendar">
+                      {tutorScheduleGroups.map((group, idx) => {
+                        const isActive = group.tutorNim === effectiveActiveTutorNim;
+                        return (
+                          <button
+                            key={group.tutorNim}
+                            id={`tutor-tab-${group.tutorNim}`}
+                            className={[
+                              "tutor-calendar-tab-card",
+                              isActive ? "active" : "",
+                              group.isComplete ? "complete" : "",
+                            ].filter(Boolean).join(" ")}
+                            type="button"
+                            role="tab"
+                            aria-selected={isActive}
+                            onClick={() => {
+                              setActiveTutorNim(group.tutorNim);
+                              setSelectedDate("");
+                              setSelectedStartTime("");
+                              setCalendarError("");
+                            }}
+                          >
+                            <div className="tutor-tab-card-top">
+                              <span className="tutor-tab-step-badge">
+                                {group.isComplete ? "✓ Complete" : `Tutor ${idx + 1} of ${tutorScheduleGroups.length}`}
+                              </span>
+                              <span className="tutor-tab-progress-count">
+                                {group.totalSelectedSessions}/{group.totalRequiredSessions}
+                              </span>
+                            </div>
+                            <strong className="tutor-tab-name">{group.tutorName}</strong>
+                            <span className="tutor-tab-courses">
+                              {group.courses.map((c) => `${c.name} (${c.requiredSessions} ses)`).join(" · ")}
                             </span>
-                          ))}
-                          {available && <small>{calendarDay?.slot_bebas} start times</small>}
-                        </button>
-                      );
-                    })}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 2. Same Tutor for Multiple Subjects: Unified Continuity Notice */}
+                  {tutorScheduleGroups.length === 1 && currentTutorGroup && currentTutorGroup.courses.length > 1 && (
+                    <div className="same-tutor-notice-banner">
+                      <div className="same-tutor-icon">✓</div>
+                      <div>
+                        <strong>Same Tutor for All Subjects ({currentTutorGroup.tutorName})</strong>
+                        <p>
+                          You can schedule all {currentTutorGroup.totalRequiredSessions} sessions seamlessly on this single calendar
+                          ({currentTutorGroup.courses.map((c) => `${c.name}: ${c.requiredSessions} sessions`).join(", ")}).
+                          Your sessions will be automatically assigned across your subjects.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Summary Bar for currently active tutor */}
+                  {currentTutorGroup && (
+                    <div className="schedule-course-summary">
+                      <span className="schedule-summary-icon" aria-hidden="true">◷</span>
+                      <p>
+                        <strong>{currentTutorGroup.tutorName}&apos;s Availability Calendar</strong>
+                        <span>
+                          Teaching: {currentTutorGroup.courses.map((c) => `${c.name} (${c.requiredSessions} sessions)`).join(", ")} ·
+                          {" "}{currentGroupSlots.length} of {currentTutorGroup.totalRequiredSessions} sessions selected.
+                          {" "}Each session lasts two hours.
+                        </span>
+                      </p>
+                    </div>
+                  )}
+
+                  {flowError && <p className="form-message error" role="alert">{flowError}</p>}
+                  {calendarError && <p className="form-message error" role="alert">{calendarError}</p>}
+
+                  {/* Calendar Board */}
+                  <div className="calendar-board">
+                    <div className="calendar-board-main">
+                      <div className="calendar-month">
+                        <h3>{calendarMonthLabel}</h3>
+                        <div className="calendar-controls">
+                          <button
+                            type="button"
+                            className="button-secondary calendar-today"
+                            onClick={() => {
+                              setCalendarMonth(new Date(firstBookableDate.getFullYear(), firstBookableDate.getMonth(), 1));
+                              setSelectedDate(firstBookableDateString);
+                            }}
+                          >
+                            Tomorrow
+                          </button>
+                          <button
+                            type="button"
+                            className="button-secondary calendar-arrow"
+                            aria-label="Previous month"
+                            disabled={calendarMonth.getFullYear() === new Date().getFullYear()
+                              && calendarMonth.getMonth() <= new Date().getMonth()}
+                            onClick={() => {
+                              setCalendarMonth((month) => new Date(month.getFullYear(), month.getMonth() - 1, 1));
+                              setSelectedDate("");
+                            }}
+                          >
+                            ‹
+                          </button>
+                          <button
+                            type="button"
+                            className="button-secondary calendar-arrow"
+                            aria-label="Next month"
+                            onClick={() => {
+                              setCalendarMonth((month) => new Date(month.getFullYear(), month.getMonth() + 1, 1));
+                              setSelectedDate("");
+                            }}
+                          >
+                            ›
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="month-calendar" role="grid" aria-label={`Tutor availability for ${calendarMonthLabel}`}>
+                        {WEEKDAYS.map((day) => (
+                          <div className="calendar-weekday" role="columnheader" key={day}>{day}</div>
+                        ))}
+                        {calendarGridDates.map((date) => {
+                          const dateString = formatDate(date);
+                          const inMonth = date.getMonth() === calendarMonth.getMonth();
+                          const calendarDay = calendarDays.find((day) => day.tanggal === dateString);
+                          const available = (calendarDay?.slot_bebas ?? 0) > 0;
+                          const bookedRanges = calendarDay?.rentang_terbooking ?? [];
+                          const blockedRanges = (calendarDay?.rentang_libur ?? []).map((r) => ({
+                            awal: r.awal,
+                            akhir: r.akhir,
+                            status: "libur" as const,
+                          }));
+                          const allDayEntries = [...bookedRanges, ...blockedRanges].sort((a, b) =>
+                            a.awal.localeCompare(b.awal),
+                          );
+                          const isFullDayBlocked = Boolean(
+                            calendarDay?.hari_ditutup_admin || calendarDay?.ditutup_seharian,
+                          );
+                          const hasSelectedForCurrentTutor = currentGroupSlots.some((s) => s.tanggal === dateString);
+
+                          return (
+                            <button
+                              key={dateString}
+                              className={[
+                                "calendar-day",
+                                inMonth ? "" : "outside-month",
+                                selectedDate === dateString ? "selected" : "",
+                                dateString === todayString ? "today" : "",
+                                isFullDayBlocked ? "availability-day-blocked" : "",
+                                hasSelectedForCurrentTutor ? "has-selected-slot" : "",
+                              ].filter(Boolean).join(" ")}
+                              type="button"
+                              role="gridcell"
+                              aria-label={`${date.toLocaleDateString("en-US", { dateStyle: "full" })}${available ? ", available for booking" : ", unavailable"}${bookedRanges.length ? `, ${bookedRanges.length} reserved sessions` : ""}`}
+                              aria-pressed={selectedDate === dateString}
+                              disabled={!inMonth || dateString < firstBookableDateString || !available || calendarDaysLoading}
+                              onClick={() => {
+                                setSelectedDate(dateString);
+                                setCalendarError("");
+                              }}
+                            >
+                              <span className="calendar-day-number">{date.getDate()}</span>
+                              {calendarDaysLoading ? (
+                                <span className="calendar-loading-mark" aria-hidden="true" />
+                              ) : (
+                                <>
+                                  {calendarDay?.hari_ditutup_admin && (
+                                    <span className="calendar-day-status">Admin closed</span>
+                                  )}
+                                  {!calendarDay?.hari_ditutup_admin && calendarDay?.ditutup_seharian && (
+                                    <span className="calendar-day-status">Blocked</span>
+                                  )}
+                                  {!calendarDay?.ditutup_seharian && allDayEntries.slice(0, 2).map((range) => (
+                                    <span
+                                      className={`calendar-availability-chip availability-time-${range.status}`}
+                                      key={`${range.awal}-${range.akhir}-${range.status}`}
+                                      title={
+                                        range.status === "ditahan"
+                                          ? "Waiting for payment"
+                                          : range.status === "terpakai"
+                                            ? "Booked class"
+                                            : "Blocked time"
+                                      }
+                                    >
+                                      {range.awal.slice(0, 5)}–{range.akhir.slice(0, 5)}
+                                    </span>
+                                  ))}
+                                  {!calendarDay?.ditutup_seharian && allDayEntries.length > 2 && (
+                                    <small className="calendar-booking-more">
+                                      +{allDayEntries.length - 2} more
+                                    </small>
+                                  )}
+                                  {hasSelectedForCurrentTutor && (
+                                    <span className="calendar-your-slot-badge">
+                                      Selected
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <aside className="calendar-side-panel" aria-label="Availability calendar guide">
+                      <h3>Calendar guide</h3>
+                      <ul className="calendar-legend">
+                        <li><span className="calendar-legend-swatch booked" /> Booked class</li>
+                        <li><span className="calendar-legend-swatch pending" /> Pending payment</li>
+                        <li><span className="calendar-legend-swatch blocked" /> Blocked / unavailable</li>
+                        <li><span className="calendar-legend-swatch selected" /> Selected date</li>
+                        <li><span className="calendar-legend-swatch today" /> Today</li>
+                      </ul>
+                      <p>Booked, pending, and blocked hours are shown in each date. Select an available date to choose a time.</p>
+                    </aside>
                   </div>
+
                   {calendarDaysLoading && <p className="catalog-state">Loading tutor availability...</p>}
                   {!calendarDaysLoading && !calendarError && calendarDays.length === 0 && (
                     <p className="catalog-state">No availability is listed for this month.</p>
                   )}
-                  {selectedDate && (
+
+                  {/* Slot Time Picker */}
+                  {selectedDate && currentTutorGroup && (
                     <div className="slot-section">
-                      <h3>Choose a two-hour session for {new Date(`${selectedDate}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "long" })}</h3>
+                      <h3>Choose a two-hour session for {new Date(`${selectedDate}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "long" })}</h3>
                       {slotsLoading ? (
                         <p className="catalog-state">Loading time slots...</p>
                       ) : calendarSlots.filter((slot) => slot.status === "tersedia").length ? (
-                        <div className="slot-grid">
-                          {calendarSlots.filter((slot) => slot.status === "tersedia").map((slot) => {
-                            const selected = (activeScheduleChoice?.slots ?? []).some((item) => item.tanggal === selectedDate && item.jam_mulai === slot.waktu_mulai);
-                            const tutorDaySlots = selectedCourseCodes.flatMap((code) =>
-                              courseChoice(code).tutorNim === activeScheduleTutorNim
-                                ? courseChoice(code).slots.filter((item) => item.tanggal === selectedDate)
-                                : [],
-                            );
-                            const full = ((activeScheduleChoice?.slots.length ?? 0) >= (activeSchedulePackage?.jumlah_sesi ?? 0) && !selected)
-                              || (!selected && tutorDaySlots.length >= 2)
-                              || (!selected && tutorDaySlots.some((item) => {
+                        <>
+                          {(() => {
+                            const availableSlots = calendarSlots
+                              .filter((slot) => slot.status === "tersedia")
+                              .filter((slot) => slot.waktu_mulai.slice(0, 5) >= "08:00" && slot.waktu_mulai.slice(0, 5) <= "20:00");
+
+                            const getReason = (slot: CalendarSlot) => {
+                              const startMinute = Number(slot.waktu_mulai.slice(0, 2)) * 60 + Number(slot.waktu_mulai.slice(3, 5));
+                              const sameDaySlots = currentGroupSlots.filter((item) => item.tanggal === selectedDate);
+                              const otherTutorsSlots = tutorScheduleGroups
+                                .filter((g) => g.tutorNim !== currentTutorGroup.tutorNim)
+                                .flatMap((g) => g.courses.flatMap((c) => courseChoice(c.code).slots));
+                              const otherTutorsSameDay = otherTutorsSlots.filter((item) => item.tanggal === selectedDate);
+
+                              if (currentGroupSlots.length >= currentTutorGroup.totalRequiredSessions) {
+                                return "all sessions for this tutor chosen";
+                              }
+                              if (sameDaySlots.some((item) => {
                                 const otherStart = Number(item.jam_mulai.slice(0, 2)) * 60 + Number(item.jam_mulai.slice(3, 5));
-                                const thisStart = Number(slot.waktu_mulai.slice(0, 2)) * 60 + Number(slot.waktu_mulai.slice(3, 5));
-                                return Math.abs(otherStart - thisStart) < 120;
-                              }));
+                                return Math.abs(startMinute - otherStart) < 120;
+                              })) {
+                                return "overlaps another session with this tutor";
+                              }
+                              if (sameDaySlots.length >= 2) {
+                                return "daily limit reached for this tutor (max 2 sessions/day)";
+                              }
+                              if (otherTutorsSameDay.some((item) => {
+                                const otherStart = Number(item.jam_mulai.slice(0, 2)) * 60 + Number(item.jam_mulai.slice(3, 5));
+                                return Math.abs(startMinute - otherStart) < 120;
+                              })) {
+                                return "overlaps another session with another tutor";
+                              }
+                              return "";
+                            };
+
+                            const validStartTime = /^\d{2}:\d{2}$/.test(selectedStartTime);
+                            const chosenSlot = validStartTime
+                              ? availableSlots.find((slot) => slot.waktu_mulai.slice(0, 5) === selectedStartTime)
+                              : undefined;
+                            const endTime = validStartTime ? addHoursToTime(selectedStartTime, 2) : "";
+
+                            const getSelectedTimeReason = () => {
+                              if (!selectedStartTime) return "";
+                              if (!validStartTime) return "";
+                              const [hours, minutes] = selectedStartTime.split(":").map(Number);
+                              if (hours > 23 || minutes > 59) return "Enter a valid 24-hour time from 00:00 to 23:59.";
+                              const startMinute = hours * 60 + minutes;
+                              if (startMinute < 8 * 60 || startMinute > 20 * 60) {
+                                return "A two-hour session must start between 08:00 and 20:00 and end by 22:00.";
+                              }
+                              if (!chosenSlot) return "This start time is unavailable. Choose a time within the tutor's availability.";
+                              return getReason(chosenSlot);
+                            };
+                            const selectedTimeReason = getSelectedTimeReason();
+
                             return (
-                              <button
-                                key={slot.waktu_mulai}
-                                className={selected ? "slot-card selected" : "slot-card"}
-                                type="button"
-                                disabled={full}
-                                aria-pressed={selected}
-                                onClick={() => toggleSlot(selectedDate, slot.waktu_mulai)}
-                              >
-                                Start {slot.waktu_mulai.slice(0, 5)} · ends {slot.waktu_selesai.slice(0, 5)}
-                              </button>
+                              <>
+                                {availableSlots.length ? (
+                                  <div className="session-time-entry">
+                                    <label className="session-time-start">
+                                      Start
+                                      <span className="session-time-picker">
+                                        <select
+                                          value={selectedStartTime.slice(0, 2)}
+                                          aria-label="Start hour, 24-hour clock"
+                                          aria-describedby="session-start-help"
+                                          onChange={(event) => {
+                                            const minutes = validStartTime ? selectedStartTime.slice(3, 5) : "";
+                                            setSelectedStartTime(event.target.value
+                                              ? `${event.target.value}:${minutes}`
+                                              : "");
+                                          }}
+                                        >
+                                          <option value="">HH</option>
+                                          {Array.from({ length: 24 }, (_, hour) => {
+                                            const value = String(hour).padStart(2, "0");
+                                            return <option value={value} key={value}>{value}</option>;
+                                          })}
+                                        </select>
+                                        <span aria-hidden="true">:</span>
+                                        <select
+                                          value={validStartTime ? selectedStartTime.slice(3, 5) : ""}
+                                          aria-label="Start minute"
+                                          aria-describedby="session-start-help"
+                                          onChange={(event) => {
+                                            const hours = selectedStartTime.slice(0, 2);
+                                            setSelectedStartTime(hours && event.target.value
+                                              ? `${hours}:${event.target.value}`
+                                              : "");
+                                          }}
+                                        >
+                                          <option value="">MM</option>
+                                          {Array.from({ length: 60 }, (_, minute) => {
+                                            const value = String(minute).padStart(2, "0");
+                                            return <option value={value} key={value}>{value}</option>;
+                                          })}
+                                        </select>
+                                      </span>
+                                      <small
+                                        id="session-start-help"
+                                        aria-hidden={Boolean(selectedStartTime)}
+                                        className={selectedStartTime ? "session-end-help-hidden" : ""}
+                                      >
+                                        Choose a time (24-hour clock, 08:00–20:00)
+                                      </small>
+                                    </label>
+                                    <span className="session-time-separator">to</span>
+                                    <label className="session-time-until">
+                                      Until
+                                      <input
+                                        type="text"
+                                        readOnly
+                                        value={endTime ? formatClockTime(endTime) : "--:--"}
+                                        aria-describedby="session-end-help"
+                                        className={endTime ? "session-end-filled" : ""}
+                                      />
+                                      <small
+                                        id="session-end-help"
+                                        aria-hidden={Boolean(endTime)}
+                                        className={endTime ? "session-end-help-hidden" : ""}
+                                      >
+                                        Automatically 2 hours after the start time
+                                      </small>
+                                    </label>
+                                    <button
+                                      className="button-primary session-add-button"
+                                      type="button"
+                                      disabled={!chosenSlot || Boolean(selectedTimeReason)}
+                                      onClick={() => {
+                                        toggleSlotForCurrentGroup(selectedDate, selectedStartTime);
+                                        setSelectedStartTime("");
+                                      }}
+                                    >
+                                      Add session
+                                    </button>
+                                    {selectedTimeReason && (
+                                      <p id="session-time-feedback" className="session-time-feedback" role="status">
+                                        {selectedTimeReason}
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <p className="catalog-state">No two-hour sessions are available between 08:00 and 20:00.</p>
+                                )}
+                              </>
                             );
-                          })}
-                        </div>
+                          })()}
+                        </>
                       ) : (
                         !slotsLoading && <p className="catalog-state">No two-hour sessions are available on this date.</p>
                       )}
                     </div>
                   )}
-                  {(activeScheduleChoice?.slots.length ?? 0) > 0 && (
-                    <ul className="selected-slot-list">
-                      {(activeScheduleChoice?.slots ?? []).map((slot) => (
-                        <li key={`${slot.tanggal}-${slot.jam_mulai}`}>
-                          {new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "medium" })} · {slot.jam_mulai.slice(0, 5)}
-                          <button type="button" className="text-button" onClick={() => toggleSlot(slot.tanggal, slot.jam_mulai)}>Remove</button>
-                        </li>
-                      ))}
-                    </ul>
+
+                  {/* Next Tutor Guide Banner (if current tutor is complete and another tutor is waiting) */}
+                  {(() => {
+                    const nextIncomplete = tutorScheduleGroups.find(
+                      (g) => !g.isComplete && g.tutorNim !== effectiveActiveTutorNim,
+                    );
+                    if (currentTutorGroup?.isComplete && nextIncomplete) {
+                      return (
+                        <div className="next-tutor-guide-banner">
+                          <div className="next-tutor-guide-content">
+                            <span className="next-tutor-check">✓</span>
+                            <div>
+                              <strong>Schedule for {currentTutorGroup.tutorName} is complete!</strong>
+                              <p>Now choose the session schedule for <strong>{nextIncomplete.tutorName}</strong> ({nextIncomplete.courses.map((c) => c.name).join(", ")}).</p>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            className="button-primary next-tutor-action-btn"
+                            onClick={() => {
+                              setActiveTutorNim(nextIncomplete.tutorNim);
+                              setSelectedDate("");
+                              setSelectedStartTime("");
+                            }}
+                          >
+                            Schedule {nextIncomplete.tutorName} →
+                          </button>
+                        </div>
+                      );
+                    }
+                    if (tutorScheduleGroups.length > 0 && tutorScheduleGroups.every((g) => g.isComplete)) {
+                      return (
+                        <div className="all-schedules-complete-banner">
+                          <span className="complete-star">★</span>
+                          <div>
+                            <strong>All sessions scheduled!</strong>
+                            <p>You have scheduled all sessions across all subjects and tutors. Click Continue below to choose class formats.</p>
+                          </div>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+
+                  {/* Selected sessions count and list */}
+                  {currentTutorGroup && (
+                    <div className="selected-sessions-block">
+                      <p className="selected-session-count">
+                        <strong>{currentGroupSlots.length} of {currentTutorGroup.totalRequiredSessions}</strong> sessions chosen for {currentTutorGroup.tutorName}
+                      </p>
+
+                      {currentGroupSlots.length > 0 && (
+                        <ul className="selected-slot-list">
+                          {(() => {
+                            return currentTutorGroup.courses.flatMap((courseItem) => {
+                              const slotsForCourse = courseChoice(courseItem.code).slots;
+                              return slotsForCourse.map((slot) => {
+                                const slotDetails = calendarSlots.find((item) => item.waktu_mulai === slot.jam_mulai);
+                                const endTime = slotDetails?.waktu_selesai ?? addHoursToTime(slot.jam_mulai, 2);
+                                return (
+                                  <li key={`${courseItem.code}-${slot.tanggal}-${slot.jam_mulai}`}>
+                                    <div className="selected-slot-info">
+                                      <span className="slot-course-badge">{courseItem.name}</span>
+                                      <span className="slot-datetime">
+                                        {new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { day: "numeric", month: "short", year: "numeric" })}
+                                        {" · "}{formatClockTime(slot.jam_mulai)}–{formatClockTime(endTime)}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      className="text-button"
+                                      onClick={() => toggleSlotForCurrentGroup(slot.tanggal, slot.jam_mulai)}
+                                    >
+                                      Remove
+                                    </button>
+                                  </li>
+                                );
+                              });
+                            });
+                          })()}
+                        </ul>
+                      )}
+                    </div>
                   )}
                 </section>
               )}
@@ -3051,7 +4032,7 @@ function App() {
                     Online links are added by the admin after payment. Offline locations are tentative and may be adjusted to suit conditions.
                   </p>
                   <div className="class-format-list">
-                    {selectedCourseCodes.map((code, index) => {
+                    {selectedCourseCodes.map((code) => {
                       const course = courses.find((item) => item.kode_mk === code);
                       const choice = courseChoice(code);
                       const typeId = `class-format-${code}`;
@@ -3059,13 +4040,12 @@ function App() {
                       return (
                         <article className="class-format-card" key={code}>
                           <div className="class-format-card-heading">
-                            <span className="class-format-index">{String(index + 1).padStart(2, "0")}</span>
                             <div>
-                              <span className="section-kicker">{code}</span>
+                              <span className="course-tutor-code">{code}</span>
                               <h3>{course?.nama_mk ?? code}</h3>
                             </div>
                             <span className="class-format-badge">
-                              {choice.classType === "online" ? "ONLINE" : choice.classType === "offline" ? "OFFLINE" : "PILIH FORMAT"}
+                              {choice.classType === "online" ? "ONLINE" : choice.classType === "offline" ? "OFFLINE" : "CHOOSE FORMAT"}
                             </span>
                           </div>
                           <div className="class-format-fields">
@@ -3120,6 +4100,40 @@ function App() {
                       );
                     })}
                   </div>
+                  <div className="booking-summary-card" aria-label="Order summary and referral discount">
+                    <div className="booking-summary-header">
+                      <div>
+                        <span className="section-kicker">PURCHASE SUMMARY</span>
+                        <h3>Price &amp; referral discount</h3>
+                      </div>
+                      <span className="selection-count">
+                        {totalSelectedSessions} sessions · {participantCount} {participantCount === 1 ? "student" : "students"}
+                      </span>
+                    </div>
+                    {renderReferralInput(
+                      "referral-step5-input",
+                      "Have 10% referral codes from you or your groupmates?",
+                    )}
+                    <div className="booking-price-rows">
+                      <div className="booking-price-row">
+                        <span>Original total</span>
+                        <strong>{formatPrice(estimatedOriginalTotal)}</strong>
+                      </div>
+                      {appliedReferralsCapped.length > 0 && (
+                        <div className="booking-price-row discount">
+                          <span>
+                            Referral discount ({appliedReferralsCapped.length}/{participantCount}{" "}
+                            {participantCount === 1 ? "seat" : "seats"} · {appliedReferralsCapped.map((item) => item.kode).join(", ")})
+                          </span>
+                          <strong>-{formatPrice(estimatedDiscountAmount)}</strong>
+                        </div>
+                      )}
+                      <div className="booking-price-row total">
+                        <span>Total due</span>
+                        <strong>{formatPrice(estimatedFinalTotal)}</strong>
+                      </div>
+                    </div>
+                  </div>
                 </section>
               )}
 
@@ -3149,28 +4163,54 @@ function App() {
                           : choice.classType === "offline"
                             ? `Offline · ${choice.offlineLocation || "location not selected"}`
                             : "format not selected";
-                        return `${course?.nama_mk ?? code}: ${tutor?.nama ?? "—"} · ${sessionPackage?.jumlah_sesi ?? 0} sessions (${sessionPackage?.mode ?? "—"}) · ${classFormat} · ${materials.join(", ")}`;
+                        const sessionMode = sessionPackage
+                          ? SESSION_MODE_LABELS[sessionPackage.mode] ?? sessionPackage.mode
+                          : "—";
+                        return `${course?.nama_mk ?? code}: ${tutor?.nama ?? "—"} · ${sessionPackage?.jumlah_sesi ?? 0} sessions (${sessionMode}) · ${classFormat} · ${materials.join(", ")}`;
                       }).join(" | ")}</strong>
                     </div>
-                    <div><span>Group package</span><strong>{selectedPackage()?.nama_tipe}</strong></div>
+                    <div><span>Group package</span><strong>{selectedPackage() ? formatPackageTierName(selectedPackage()!.nama_tipe) : ""}</strong></div>
                     <div><span>Participants</span><strong>{extraParticipants.length + 1} participant{extraParticipants.length === 0 ? "" : "s"}</strong></div>
                     <div>
                       <span>Schedules by subject</span>
                       <strong>{selectedCourseCodes.map((code) => {
                         const name = courses.find((course) => course.kode_mk === code)?.nama_mk ?? code;
                         const schedules = courseChoice(code).slots.map((slot) =>
-                          `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "medium" })} ${slot.jam_mulai.slice(0, 5)}`,
+                          `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })} ${slot.jam_mulai.slice(0, 5)}`,
                         );
                         return `${name}: ${schedules.join(", ")}`;
                       }).join(" | ")}</strong>
                     </div>
+                    {Number(registration?.harga_awal ?? 0) > Number(registration?.harga_final ?? 0) && (
+                      <>
+                        <div>
+                          <span>Original total</span>
+                          <strong className="price-strikethrough">
+                            {formatPrice(Number(registration?.harga_awal ?? 0))}
+                          </strong>
+                        </div>
+                        <div className="review-discount-row">
+                          <span>
+                            Referral discount{(() => {
+                              const codes = (registration?.kode_referrals as ReferralAttachment[] | undefined)
+                                ?.map((item) => item.kode)
+                                .join(", ") || (registration?.kode_referral ? String(registration.kode_referral) : "");
+                              return codes ? ` (${codes})` : "";
+                            })()}
+                          </span>
+                          <strong>
+                            -{formatPrice(Number(registration?.harga_awal ?? 0) - Number(registration?.harga_final ?? 0))}
+                          </strong>
+                        </div>
+                      </>
+                    )}
                     <div className="review-total">
                       <span>Final total</span>
                       <strong>{formatPrice(Number(registration?.harga_final ?? 0))}</strong>
                     </div>
                   </div>
                   <p className="catalog-state">
-                    Registration {String(registration?.status ?? "menunggu_pembayaran")}.
+                    Registration {formatStatus(String(registration?.status ?? "menunggu_pembayaran"))}.
                     {" "}Payment deadline: {registration?.batas_bayar
                       ? formatDateTime(String(registration.batas_bayar))
                       : "check with the admin"}.
@@ -3180,61 +4220,206 @@ function App() {
               )}
 
               {step === 7 && (
-                <section className="catalog-section" aria-labelledby="payment-title">
+                <section className="catalog-section payment-catalog-section" aria-labelledby="payment-title">
                   <div className="catalog-section-heading">
                     <div>
                       <span className="section-kicker">STEP 07 · REGISTRATION #{registrationNo}</span>
-                      <h2 id="payment-title">Payment and confirmation</h2>
+                      <h2 id="payment-title">Payment & Confirmation</h2>
                     </div>
                   </div>
-                  {registration && (
-                    <div className="review-card">
-                      <div><span>Registration status</span><strong>{String(registration.status ?? "menunggu_pembayaran")}</strong></div>
-                      <div><span>Final amount</span><strong>{formatPrice(Number(registration.harga_final ?? 0))}</strong></div>
-                      <div><span>Payment deadline</span><strong>{registration.batas_bayar ? new Date(String(registration.batas_bayar)).toLocaleString("id-ID") : "Check with the admin"}</strong></div>
-                    </div>
-                  )}
-                  <div className="payment-checkout">
-                    <div className="qris-panel">
-                      <div className="qris-copy">
-                        <span className="section-kicker">QUICK PAYMENT · QRIS</span>
-                        <h3>Scan to pay LOGIX Education</h3>
-                        <p>
-                          Use your preferred QRIS-enabled banking or e-wallet app. Enter the exact amount shown above, then save your payment confirmation.
-                        </p>
-                        <span className="qris-merchant">LOGIX EDUCATION</span>
+
+                  <div className="payment-checkout-layout">
+                    {/* Left Column: Summary, Instructions, and Proof Upload */}
+                    <div className="payment-details-column">
+                      {registration && (
+                        <div className="payment-bill-card">
+                          <div className="payment-bill-header">
+                            <div>
+                              <span className="payment-bill-kicker">TOTAL AMOUNT DUE</span>
+                              <div className="payment-bill-amount">
+                                {formatPrice(Number(registration.harga_final ?? 0))}
+                              </div>
+                              {Number(registration.harga_awal ?? 0) > Number(registration.harga_final ?? 0) && (
+                                <div className="payment-bill-discount-note">
+                                  <span className="price-strikethrough">
+                                    {formatPrice(Number(registration.harga_awal ?? 0))}
+                                  </span>
+                                  <span>
+                                    Saved {formatPrice(Number(registration.harga_awal ?? 0) - Number(registration.harga_final ?? 0))}
+                                    {(() => {
+                                      const codes = (registration.kode_referrals as ReferralAttachment[] | undefined)
+                                        ?.map((item) => item.kode)
+                                        .join(", ") || (registration.kode_referral ? String(registration.kode_referral) : "");
+                                      return codes ? ` with ${codes}` : "";
+                                    })()}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                            <span className="payment-status-badge awaiting">
+                              <span className="status-dot"></span>
+                              {paymentReceiptId ? "Waiting for verification" : formatStatus(String(registration.status ?? "menunggu_pembayaran"))}
+                            </span>
+                          </div>
+
+                          <div className="payment-bill-meta-grid">
+                            <div className="payment-meta-box">
+                              <span className="payment-meta-label">Registration No</span>
+                              <strong className="payment-meta-value">#{registrationNo}</strong>
+                            </div>
+                            <div className="payment-meta-box">
+                              <span className="payment-meta-label">Payment Deadline</span>
+                              <strong className="payment-meta-value deadline">
+                                {registration.batas_bayar ? formatDateTime(String(registration.batas_bayar)) : "Check with admin"}
+                              </strong>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="payment-guide-box">
+                        <span className="payment-guide-heading">How to Complete Your Payment</span>
+                        <div className="payment-steps-timeline">
+                          <div className="payment-timeline-step">
+                            <span className="step-circle">1</span>
+                            <div>
+                              <strong>Scan QRIS Code</strong>
+                              <p>Open BCA, Mandiri, BRI, BNI, GoPay, OVO, Dana, or ShopeePay and scan the code.</p>
+                            </div>
+                          </div>
+                          <div className="payment-timeline-step">
+                            <span className="step-circle">2</span>
+                            <div>
+                              <strong>Confirm exact total amount</strong>
+                              <p>Verify merchant is <strong>LOGIX EDUCATION</strong> and amount matches {formatPrice(Number(registration?.harga_final ?? 0))}.</p>
+                            </div>
+                          </div>
+                          <div className="payment-timeline-step">
+                            <span className="step-circle">3</span>
+                            <div>
+                              <strong>Upload transfer receipt</strong>
+                              <p>Attach your transfer confirmation below. Class schedule is held while awaiting admin verification.</p>
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                      <div className="qris-image-frame">
-                        <img
-                          className="qris-image"
-                          src="/logix-qris.jpeg"
-                          alt="QRIS payment code for LOGIX Education"
-                        />
-                        <span className="qris-image-caption">Scan with your payment app</span>
+
+                      <div className="payment-upload-card">
+                        {paymentReceiptId ? (
+                          <div className="payment-proof-received-box" role="status">
+                            <div className="proof-received-icon">✓</div>
+                            <div className="proof-received-content">
+                              <h4>Payment Proof Received</h4>
+                              <p>
+                                Reference <strong>#{paymentReceiptId}</strong> has been saved. Our academic administration is currently verifying your transfer.
+                              </p>
+                              <span className="proof-verified-pill">Pending Admin Approval</span>
+                            </div>
+                          </div>
+                        ) : (
+                          <form className="payment-form-v2" onSubmit={uploadPaymentProof}>
+                            <div className="payment-form-v2-header">
+                              <h4>Upload Transfer Proof</h4>
+                              <span className="payment-file-hint">JPG, PNG, or PDF · max 5 MB</span>
+                            </div>
+
+                            <label className={`checkout-file-dropzone ${receiptFile ? "has-file" : ""}`}>
+                              <input
+                                name="file"
+                                type="file"
+                                accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                                required
+                                className="dropzone-hidden-input"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) setReceiptFile(f);
+                                }}
+                              />
+                              {receiptFile ? (
+                                <div className="dropzone-active-content">
+                                  <div className="dropzone-file-icon">📄</div>
+                                  <div className="dropzone-meta">
+                                    <span className="dropzone-filename">{receiptFile.name}</span>
+                                    <span className="dropzone-filesize">{(receiptFile.size / 1024).toFixed(1)} KB</span>
+                                  </div>
+                                  <span className="dropzone-action-pill">Change file</span>
+                                </div>
+                              ) : (
+                                <div className="dropzone-idle-content">
+                                  <svg className="dropzone-svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                                    <polyline points="17 8 12 3 7 8"></polyline>
+                                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                                  </svg>
+                                  <div className="dropzone-cta">
+                                    <strong>Click or drag receipt here to upload</strong>
+                                    <span>Supports photos or PDF receipts</span>
+                                  </div>
+                                </div>
+                              )}
+                            </label>
+
+                            <button className="button-primary checkout-submit-btn" type="submit" disabled={busy || !receiptFile}>
+                              {busy ? "Uploading receipt..." : "Submit Payment Proof →"}
+                            </button>
+                          </form>
+                        )}
                       </div>
                     </div>
-                    <p className="payment-instructions">
-                      After paying, upload your transfer receipt below. Your class and selected study materials will be confirmed after admin verification.
-                    </p>
+
+                    {/* Right Column: QRIS Checkout Panel */}
+                    <div className="payment-qr-column">
+                      <div className="qris-card-v2">
+                        <div className="qris-card-v2-header">
+                          <div>
+                            <span className="qris-v2-kicker">QUICK PAYMENT</span>
+                            <strong className="qris-v2-brand">QRIS</strong>
+                          </div>
+                          <span className="qris-v2-merchant">LOGIX EDUCATION</span>
+                        </div>
+
+                        <div className="qris-v2-frame">
+                          <img
+                            className="qris-v2-image"
+                            src="/logix-qris.jpeg"
+                            alt="QRIS payment code for LOGIX Education"
+                          />
+                          <span className="qris-v2-caption">Scan with any e-wallet or banking app</span>
+                        </div>
+
+                        <div className="qris-v2-wallets">
+                          <span className="wallets-title">Compatible with:</span>
+                          <div className="wallets-grid">
+                            <span>BCA</span>
+                            <span>Mandiri</span>
+                            <span>BRI</span>
+                            <span>BNI</span>
+                            <span>GoPay</span>
+                            <span>OVO</span>
+                            <span>Dana</span>
+                            <span>ShopeePay</span>
+                          </div>
+                        </div>
+
+                        <a
+                          className="qris-v2-download"
+                          href="/logix-qris.jpeg"
+                          download="LOGIX-QRIS-Payment.jpeg"
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                            <polyline points="7 10 12 15 17 10"></polyline>
+                            <line x1="12" y1="15" x2="12" y2="3"></line>
+                          </svg>
+                          Save QR Code Image
+                        </a>
+                      </div>
+                    </div>
                   </div>
-                  {paymentReceiptId ? (
-                    <p className="form-message success" role="status">
-                      Payment proof received (reference #{paymentReceiptId}). Your payment is waiting for admin verification.
-                    </p>
-                  ) : (
-                    <form className="payment-form" onSubmit={uploadPaymentProof}>
-                      <label>Upload transfer proof (JPG, PNG, or PDF · max 5 MB)
-                        <input name="file" type="file" accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf" required />
-                      </label>
-                      <button className="button-primary" type="submit" disabled={busy}>
-                        {busy ? "Uploading..." : "Upload payment proof"}
-                      </button>
-                    </form>
-                  )}
                 </section>
               )}
 
-              {flowError && <p className="form-message error" role="alert">{flowError}</p>}
+              {flowError && step !== 4 && <p className="form-message error" role="alert">{flowError}</p>}
 
               {step < 7 && (
                 <div className="flow-actions">
@@ -3265,19 +4450,12 @@ function App() {
               )}
                 </>
               ) : workspace === "modules" ? (
-                <section className="catalog-section learning-library" aria-labelledby="modules-title">
-                  <div className="catalog-section-heading">
-                    <div>
-                      <span className="section-kicker">YOUR STUDY DESK</span>
-                      <h2 id="modules-title">{user.is_tutor ? "Your teaching materials" : "Modules, ready when you are"}</h2>
-                    </div>
-                    {!modulesLoading && !modulesError && modules.length > 0 && (
-                      <span className="selection-count">
-                        {modules.length} {user.is_tutor ? "teaching materials" : "study files unlocked"}
-                      </span>
-                    )}
-                  </div>
-                  {modulesError && <p className="form-message error" role="alert">{modulesError}</p>}
+                <section
+                  className={user.is_tutor
+                    ? "catalog-section learning-library tutor-desk"
+                    : "catalog-section learning-library"}
+                  aria-labelledby="modules-title"
+                >
                   {!user.is_tutor && (
                     <section className="tutor-class-section" aria-labelledby="my-classes-title">
                       <div className="catalog-section-heading">
@@ -3301,7 +4479,7 @@ function App() {
                                   <span className="payment-proof-id">CLASS #{item.no_pendaftaran}</span>
                                 </div>
                                 <div className="payment-proof-meta">
-                                  <span>Package</span><strong>{item.nama_tipe}</strong>
+                                  <span>Package</span><strong>{formatPackageTierName(item.nama_tipe)}</strong>
                                 </div>
                                 {item.detail_matkul?.length ? (
                                   <div className="course-class-detail-list">
@@ -3311,7 +4489,7 @@ function App() {
                                         <h3>{course.nama_mk}</h3>
                                         <p><strong>Tutor:</strong> {course.tutor}</p>
                                         <p><strong>Schedule:</strong> {course.jadwal
-                                          .map((slot) => `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "medium" })} ${slot.waktu_mulai.slice(0, 5)}`)
+                                          .map((slot) => `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })} ${slot.waktu_mulai.slice(0, 5)}`)
                                           .join(" · ") || "Schedule pending"}</p>
                                         {course.jenis_kelas === "online" ? (
                                           <>
@@ -3323,7 +4501,7 @@ function App() {
                                         ) : course.jenis_kelas === "offline" ? (
                                           <>
                                             <p><strong>Offline · {course.ruangan ?? "Location pending"}</strong></p>
-                                            <p><span>Lokasi dapat bersifat tentatif dan berubah tergantung kondisi.</span></p>
+                                            <p><span>Locations are tentative and may change depending on circumstances.</span></p>
                                           </>
                                         ) : <p>Class format not set</p>}
                                       </section>
@@ -3349,7 +4527,7 @@ function App() {
                                       <div className="tutor-class-detail">
                                         <h3>Offline location</h3>
                                         <p><strong>{item.ruangan ?? "Admin will share the location here."}</strong></p>
-                                        <p><span>Lokasi dapat bersifat tentatif dan berubah tergantung kondisi.</span></p>
+                                        <p><span>Locations are tentative and may change depending on circumstances.</span></p>
                                       </div>
                                     )}
                                   </>
@@ -3369,36 +4547,24 @@ function App() {
                           <span className="section-kicker">CONFIRMED CLASSES</span>
                           <h2 id="tutor-classes-title">Class details</h2>
                         </div>
-                        <label>
-                          Filter by date
-                          <input
-                            type="date"
-                            value={selectedClassDate}
-                            min={todayString}
-                            onChange={(event) => setSelectedClassDate(event.target.value)}
-                          />
-                        </label>
                       </div>
                       <p className="catalog-state">
-                        Showing all upcoming classes. Choose a date to narrow the list.
+                        All upcoming online and offline classes assigned to you.
                       </p>
-                      {selectedClassDate && (
-                        <button
-                          className="text-button"
-                          type="button"
-                          onClick={() => setSelectedClassDate("")}
-                        >
-                          Clear date filter
-                        </button>
-                      )}
                       {tutorClassesError ? (
                         <p className="form-message error" role="alert">{tutorClassesError}</p>
                       ) : tutorClassesLoading ? (
                         <p className="catalog-state">Loading your confirmed classes...</p>
                       ) : tutorClasses.length ? (
-                        <div className="payment-proof-grid">
-                          {tutorClasses.map((tutorClass) => (
-                            <article className="payment-proof-card tutor-class-card" key={tutorClass.no_pendaftaran}>
+                        <>
+                          <div
+                            className="tutor-class-carousel"
+                            role="region"
+                            aria-label="Upcoming tutor classes"
+                            tabIndex={0}
+                          >
+                            {tutorClasses.map((tutorClass) => (
+                              <article className="payment-proof-card tutor-class-card" key={tutorClass.no_pendaftaran}>
                               <div className="payment-proof-card-top">
                                 <span className="payment-status-pill payment-status-diterima">PAID</span>
                                 <span className="payment-proof-id">CLASS #{tutorClass.no_pendaftaran}</span>
@@ -3414,13 +4580,15 @@ function App() {
                               </div>
                               <div className="payment-amount">{formatPrice(tutorClass.harga_final)}</div>
                               <div className="payment-proof-meta">
-                                <span>Package</span><strong>{tutorClass.nama_tipe}</strong>
-                                <span>Class format</span><strong>{tutorClass.jenis_kelas === "online" ? "Online" : tutorClass.jenis_kelas === "offline" ? "Offline" : "Not set"}</strong>
-                                <span>Study mode</span><strong>{tutorClass.mode} · {tutorClass.jumlah_sesi} sessions</strong>
+                                <span>Package</span><strong>{formatPackageTierName(tutorClass.nama_tipe)}</strong>
+                                <span>Class format</span><strong>{tutorClass.jenis_kelas?.split(", ").map((type) =>
+                                  type === "online" ? "Online" : type === "offline" ? "Offline" : type,
+                                ).join(" / ") || "Not set"}</strong>
+                                <span>Study mode</span><strong>{SESSION_MODE_LABELS[tutorClass.mode] ?? tutorClass.mode} · {tutorClass.jumlah_sesi} sessions</strong>
                                 <span>Subjects</span><strong>{tutorClass.materi || "—"}</strong>
                                 <span>Payment status</span><strong>{formatStatus(tutorClass.status)}</strong>
                               </div>
-                              {tutorClass.jenis_kelas === "online" && (
+                              {tutorClass.jenis_kelas?.split(", ").includes("online") && (
                                 <div className="tutor-class-detail">
                                   <h3>Zoom meeting</h3>
                                   {tutorClass.link_meeting ? (
@@ -3434,7 +4602,7 @@ function App() {
                                   )}
                                 </div>
                               )}
-                              {tutorClass.jenis_kelas === "offline" && (
+                              {tutorClass.jenis_kelas?.split(", ").includes("offline") && (
                                 <div className="tutor-class-detail">
                                   <h3>Offline location</h3>
                                   <p><strong>{tutorClass.ruangan ?? "Location is being arranged by the admin."}</strong></p>
@@ -3453,23 +4621,37 @@ function App() {
                                 <h3>Schedule</h3>
                                 {tutorClass.jadwal.map((session, index) => (
                                   <p key={`${session.tanggal}-${session.waktu_mulai}`}>
-                                    <strong>Session {index + 1} · {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "long" })}</strong>
+                                    <strong>Session {index + 1} · {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "long" })}</strong>
                                     <span>{session.waktu_mulai.slice(0, 5)}–{session.waktu_selesai.slice(0, 5)} WIB</span>
                                   </p>
                                 ))}
                               </div>
-                            </article>
-                          ))}
-                        </div>
+                              </article>
+                            ))}
+                          </div>
+                          {tutorClasses.length > 1 && (
+                            <p className="tutor-class-scroll-hint">Swipe horizontally to see more classes.</p>
+                          )}
+                        </>
                       ) : (
                         <p className="catalog-state">
-                          {selectedClassDate
-                            ? "No confirmed classes are scheduled with you on this date."
-                            : "No upcoming confirmed classes are assigned to you."}
+                          No upcoming confirmed classes are assigned to you.
                         </p>
                       )}
                     </section>
                   )}
+                  <div className="catalog-section-heading">
+                    <div>
+                      <span className="section-kicker">YOUR STUDY DESK</span>
+                      <h2 id="modules-title">{user.is_tutor ? "Your teaching materials" : "Modules, ready when you are"}</h2>
+                    </div>
+                    {!modulesLoading && !modulesError && modules.length > 0 && (
+                      <span className="selection-count">
+                        {modules.length} {user.is_tutor ? "teaching materials" : "study files unlocked"}
+                      </span>
+                    )}
+                  </div>
+                  {modulesError && <p className="form-message error" role="alert">{modulesError}</p>}
                   {modulesLoading ? (
                     <p className="catalog-state">Gathering your learning materials...</p>
                   ) : modulesError ? null : modules.length ? (
@@ -3490,7 +4672,7 @@ function App() {
                                 <span className="module-index">{String(index + 1).padStart(2, "0")}</span>
                                 <div className="module-row-copy">
                                   <strong>{module.sub_materi}</strong>
-                                  <span>{module.modul_id} · {module.format.toUpperCase()} study guide</span>
+                                  <span>{module.modul_id} · Study guide</span>
                                 </div>
                                 <button
                                   className="module-download"
@@ -3556,13 +4738,74 @@ function App() {
                               <span className="payment-proof-id">REGISTRATION #{item.no_pendaftaran}</span>
                             </div>
                             <div className="payment-proof-meta">
-                              <span>Package</span><strong>{item.nama_tipe}</strong>
-                              <span>Subjects</span><strong>{item.detail_matkul?.map((course) => course.nama_mk).join(", ") || item.nama_tipe}</strong>
+                              <span>Package</span><strong>{formatPackageTierName(item.nama_tipe)}</strong>
+                              <span>Subjects</span><strong>{item.detail_matkul?.map((course) => course.nama_mk).join(", ") || formatPackageTierName(item.nama_tipe)}</strong>
                               <span>Submitted</span><strong>{formatDateTime(item.tanggal_daftar)}</strong>
-                              <span>Amount</span><strong>{item.harga_final == null ? "Not calculated" : formatPrice(item.harga_final)}</strong>
+                              <span>Amount</span>
+                              <strong>
+                                {item.harga_final == null ? "Not calculated" : (
+                                  <>
+                                    {formatPrice(item.harga_final)}
+                                    {item.harga_awal != null && item.harga_awal > item.harga_final && (
+                                      <small className="registration-discount-inline">
+                                        {" "}(from {formatPrice(item.harga_awal)}
+                                        {item.kode_referrals?.length
+                                          ? ` · ${item.kode_referrals.map((ref) => ref.kode).join(", ")}`
+                                          : item.kode_referral
+                                            ? ` · ${item.kode_referral}`
+                                            : ""}
+                                        {item.jumlah_peserta && item.jumlah_peserta > 1 && item.kode_referrals?.length
+                                          ? ` · ${item.kode_referrals.length}/${item.jumlah_peserta} seats`
+                                          : ""}
+                                        )
+                                      </small>
+                                    )}
+                                  </>
+                                )}
+                              </strong>
                               <span>Payment deadline</span><strong>{item.batas_bayar ? formatDateTime(item.batas_bayar) : "—"}</strong>
                               <span>Your role</span><strong>{item.peran}</strong>
                             </div>
+                            {item.bisa_tambah_referral && !(item.peran !== "penanggung jawab" && item.sudah_klaim_referral) && (
+                              <div className="registration-referral-claim">
+                                <label htmlFor={`history-referral-${item.no_pendaftaran}`}>
+                                  {item.peran === "penanggung jawab"
+                                    ? `Add participant referral code (${item.kode_referrals?.length ?? 0}/${item.jumlah_peserta ?? 1} seats used)`
+                                    : "Have a 10% IG Story referral code? Apply it to your seat before payment"}
+                                </label>
+                                <div className="referral-apply-row">
+                                  <input
+                                    id={`history-referral-${item.no_pendaftaran}`}
+                                    value={historyReferralCodeByNo[item.no_pendaftaran] ?? ""}
+                                    placeholder="e.g. LGX-7K2M9Q"
+                                    maxLength={50}
+                                    onChange={(event) => {
+                                      const next = event.target.value.toUpperCase().replace(/\s+/g, "");
+                                      setHistoryReferralCodeByNo((current) => ({
+                                        ...current,
+                                        [item.no_pendaftaran]: next,
+                                      }));
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="button-secondary"
+                                    disabled={
+                                      historyReferralBusyNo === item.no_pendaftaran
+                                      || !(historyReferralCodeByNo[item.no_pendaftaran] ?? "").trim()
+                                    }
+                                    onClick={() => void submitReferralForRegistration(item.no_pendaftaran)}
+                                  >
+                                    {historyReferralBusyNo === item.no_pendaftaran ? "Applying..." : "Apply code"}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                            {item.peran !== "penanggung jawab" && item.sudah_klaim_referral && (
+                              <p className="referral-slot-hint">
+                                Your 10% referral discount has been applied to your seat on this booking.
+                              </p>
+                            )}
                             <div className="customer-registration-actions">
                               <button
                                 className="button-secondary"
@@ -3592,9 +4835,24 @@ function App() {
                               <div className="customer-registration-detail">
                                 <h3>Registration details</h3>
                                 <div className="payment-proof-meta">
-                                  <span>Session plan</span><strong>{registrationDetail.jumlah_sesi} · {registrationDetail.mode}</strong>
-                                  {registrationDetail.kode_referral && (
-                                    <><span>Referral code</span><strong>{registrationDetail.kode_referral}</strong></>
+                                  <span>Session plan</span><strong>{registrationDetail.jumlah_sesi} · {SESSION_MODE_LABELS[registrationDetail.mode] ?? registrationDetail.mode}</strong>
+                                  {(registrationDetail.kode_referrals?.length || registrationDetail.kode_referral) && (
+                                    <>
+                                      <span>Referral code{registrationDetail.kode_referrals && registrationDetail.kode_referrals.length > 1 ? "s" : ""}</span>
+                                      <strong>
+                                        {registrationDetail.kode_referrals?.length
+                                          ? registrationDetail.kode_referrals
+                                            .map((ref) => (ref.nama_peserta ? `${ref.kode} (${ref.nama_peserta})` : ref.kode))
+                                            .join(", ")
+                                          : registrationDetail.kode_referral}
+                                      </strong>
+                                    </>
+                                  )}
+                                  {registrationDetail.harga_awal != null && registrationDetail.harga_final != null && registrationDetail.harga_awal > registrationDetail.harga_final && (
+                                    <>
+                                      <span>Original total</span><strong>{formatPrice(registrationDetail.harga_awal)}</strong>
+                                      <span>Referral discount</span><strong>-{formatPrice(registrationDetail.harga_awal - registrationDetail.harga_final)}</strong>
+                                    </>
                                   )}
                                 </div>
                                 <section className="registration-detail-section">
@@ -3619,7 +4877,7 @@ function App() {
                                           <p><strong>Tutor:</strong> {course.tutor}</p>
                                           <p><strong>Sessions:</strong> {course.jadwal.length
                                             ? course.jadwal.map((slot) =>
-                                              `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "medium" })} ${slot.waktu_mulai.slice(0, 5)}–${slot.waktu_selesai.slice(0, 5)} (${formatStatus(slot.status)})`,
+                                              `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })} ${slot.waktu_mulai.slice(0, 5)}–${slot.waktu_selesai.slice(0, 5)} (${formatStatus(slot.status)})`,
                                             ).join(" · ")
                                             : `${course.jumlah_sesi} sessions · schedule not submitted`}</p>
                                           <p><strong>Class format:</strong> {course.jenis_kelas === "online"
@@ -3640,7 +4898,7 @@ function App() {
                                     <ul className="registration-participant-list">
                                       {registrationDetail.jadwal.map((slot, index) => (
                                         <li key={`${slot.tanggal}-${slot.waktu_mulai}-${index}`}>
-                                          <strong>{new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "medium" })}</strong>
+                                          <strong>{new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })}</strong>
                                           <span>{slot.waktu_mulai.slice(0, 5)}–{slot.waktu_selesai.slice(0, 5)} · {formatStatus(slot.status)}</span>
                                         </li>
                                       ))}
@@ -3762,7 +5020,7 @@ function App() {
                             <div>
                               <strong>{session.nama_mk || session.kode_mk || `Class #${session.no_pendaftaran}`}</strong>
                               <span>
-                                {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "medium" })}
+                                {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })}
                                 {" · "}{session.waktu_mulai.slice(0, 5)}–{session.waktu_selesai.slice(0, 5)}
                               </span>
                               {session.tutor && <span>Tutor: {session.tutor}</span>}
@@ -3773,7 +5031,7 @@ function App() {
                                     <span className={`attendance-status attendance-status-${participant.status ?? "pending"}`}>
                                       {participant.status
                                         ? ATTENDANCE_STATUS_LABELS[participant.status]
-                                        : "Belum dicatat"}
+                                        : "Not recorded"}
                                     </span>
                                   </div>
                                 ))}
@@ -3898,7 +5156,7 @@ function App() {
                           </div>
                           <div className="attendance-session-heading">
                             <strong>
-                              {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "full" })}
+                              {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "full" })}
                               {" · "}{session.waktu_mulai.slice(0, 5)}–{session.waktu_selesai.slice(0, 5)}
                             </strong>
                             {session.tutor && <span>Tutor: {session.tutor}</span>}
@@ -3926,7 +5184,7 @@ function App() {
                                         setAttendanceActionNotice("");
                                       }}
                                     >
-                                      <option value="">Pilih status</option>
+                                      <option value="">Choose a status</option>
                                       {(Object.keys(ATTENDANCE_STATUS_LABELS) as AttendanceStatus[]).map((value) => (
                                         <option value={value} key={value}>{ATTENDANCE_STATUS_LABELS[value]}</option>
                                       ))}
@@ -4158,6 +5416,8 @@ function App() {
                     <p className="catalog-state">Loading blocked dates...</p>
                   ) : !calendarClosuresError && (
                     <>
+                      <div className="calendar-board">
+                        <div className="calendar-board-main">
                       <div className="calendar-month">
                         <h3>{calendarMonthLabel}</h3>
                         <div className="calendar-controls">
@@ -4210,7 +5470,7 @@ function App() {
                                 closure ? "availability-day-blocked" : "",
                               ].filter(Boolean).join(" ")}
                               disabled={!inMonth || dateString < todayString || calendarActionBusy}
-                              aria-label={`${date.toLocaleDateString("id-ID", { dateStyle: "full" })}${closure ? `, blocked: ${closure.keterangan}` : ""}`}
+                              aria-label={`${date.toLocaleDateString("en-US", { dateStyle: "full" })}${closure ? `, blocked: ${closure.keterangan}` : ""}`}
                               aria-pressed={calendarClosureDate === dateString}
                               onClick={() => {
                                 setCalendarClosureDate(dateString);
@@ -4229,9 +5489,36 @@ function App() {
                           );
                         })}
                       </div>
+                        </div>
+                        <aside className="calendar-side-panel calendar-closure-summary" aria-label="Blocked dates summary">
+                          <h3>{calendarClosures.length} blocked</h3>
+                          <ul className="calendar-legend">
+                            <li><span className="calendar-legend-swatch available" /> Available</li>
+                            <li><span className="calendar-legend-swatch blocked" /> Blocked</li>
+                            <li><span className="calendar-legend-swatch today" /> Today</li>
+                          </ul>
+                          <h4>Blocked dates</h4>
+                          {calendarClosures.length ? (
+                            <ul className="calendar-blocked-list">
+                              {calendarClosures.slice().sort((first, second) =>
+                                first.tanggal.localeCompare(second.tanggal),
+                              ).map((closure) => (
+                                <li key={closure.tanggal}>
+                                  <time dateTime={closure.tanggal}>
+                                    {new Date(`${closure.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })}
+                                  </time>
+                                  <span>{closure.keterangan}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p>No dates are currently blocked.</p>
+                          )}
+                        </aside>
+                      </div>
                       {calendarClosureDate && (
                         <div className="calendar-selected-actions">
-                          <h3>{new Date(`${calendarClosureDate}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "full" })}</h3>
+                          <h3>{new Date(`${calendarClosureDate}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "full" })}</h3>
                           {calendarClosures.some((item) => item.tanggal === calendarClosureDate) ? (
                             <>
                               <p className="catalog-state">
@@ -4270,6 +5557,11 @@ function App() {
                     </>
                   )}
                 </section>
+              ) : workspace === "referral" && user.is_admin ? (
+                <AdminReferralPanel
+                  formatDateTime={formatDateTime}
+                  formatStatus={formatStatus}
+                />
               ) : workspace === "availability" && user.is_tutor ? (
                 <section className="catalog-section tutor-availability" aria-labelledby="availability-title">
                   <div className="catalog-section-heading">
@@ -4284,6 +5576,8 @@ function App() {
                   {availabilityActionNotice && <p className="form-message success" role="status">{availabilityActionNotice}</p>}
                   {availabilityActionError && <p className="form-message error" role="alert">{availabilityActionError}</p>}
                   {tutorAvailabilityError && <p className="form-message error" role="alert">{tutorAvailabilityError}</p>}
+                  <div className="calendar-board">
+                    <div className="calendar-board-main">
                   <div className="calendar-month">
                     <h3>{calendarMonthLabel}</h3>
                     <div className="calendar-controls">
@@ -4324,6 +5618,17 @@ function App() {
                       const inMonth = date.getMonth() === calendarMonth.getMonth();
                       const availability = tutorAvailability.find((item) => item.tanggal === dateString);
                       const availableCount = availability?.jam.filter((slot) => slot.status === "tersedia").length ?? 0;
+                      const unavailableRanges = availability
+                        ? [
+                            ...mergeAvailabilityRanges(availability.jam)
+                              .filter((range) => range.status !== "tersedia" && range.status !== "libur"),
+                            ...availability.rentang_libur.map((range) => ({
+                              start: range.awal,
+                              end: range.akhir,
+                              status: "libur",
+                            })),
+                          ].sort((first, second) => first.start.localeCompare(second.start))
+                        : [];
                       return (
                         <button
                           key={dateString}
@@ -4339,7 +5644,7 @@ function App() {
                               : "",
                           ].filter(Boolean).join(" ")}
                           disabled={!inMonth || dateString < todayString || tutorAvailabilityLoading}
-                          aria-label={`${date.toLocaleDateString("id-ID", { dateStyle: "full" })}, ${availableCount} available time slots${availability?.ditutup_seharian ? ", day blocked" : ""}${availability?.hari_ditutup_admin ? ", closed by admin" : ""}`}
+                          aria-label={`${date.toLocaleDateString("en-US", { dateStyle: "full" })}, ${availableCount} available time slots${availability?.ditutup_seharian ? ", day blocked" : ""}${availability?.hari_ditutup_admin ? ", closed by admin" : ""}`}
                           aria-pressed={selectedAvailabilityDate === dateString}
                           onClick={() => {
                             setSelectedAvailabilityDate(dateString);
@@ -4350,16 +5655,46 @@ function App() {
                           <span className="calendar-day-number">{date.getDate()}</span>
                           {tutorAvailabilityLoading ? (
                             <span className="calendar-loading-mark" aria-hidden="true" />
-                          ) : availability?.hari_ditutup_admin ? (
-                            <span className="calendar-day-status">Admin closed</span>
-                          ) : availability?.ditutup_seharian ? (
-                            <span className="calendar-day-status">All day off</span>
                           ) : availability ? (
-                            <small>{availableCount} times open</small>
+                            <>
+                              {availability.hari_ditutup_admin && (
+                                <span className="calendar-day-status">Admin closed</span>
+                              )}
+                              {availability.ditutup_seharian && (
+                                <span className="calendar-day-status">Whole day</span>
+                              )}
+                              {!availability.ditutup_seharian && unavailableRanges.slice(0, 2).map((range) => (
+                                  <span
+                                    className={`calendar-availability-chip availability-time-${range.status}`}
+                                    key={`${range.start}-${range.end}-${range.status}`}
+                                    title={range.status === "libur" ? "Unavailable"
+                                      : range.status === "ditahan" ? "Waiting for payment"
+                                        : range.status === "terpakai" ? "Booked class" : "Unavailable"}
+                                  >
+                                    {range.start.slice(0, 5)}–{range.end.slice(0, 5)}
+                                  </span>
+                              ))}
+                              {!availability.ditutup_seharian && unavailableRanges.length > 2 && (
+                                <span className="calendar-availability-more">
+                                  +{unavailableRanges.length - 2}
+                                </span>
+                              )}
+                            </>
                           ) : null}
                         </button>
                       );
                     })}
+                  </div>
+                    </div>
+                    <aside className="calendar-side-panel" aria-label="Availability calendar guide">
+                      <h3>Calendar guide</h3>
+                      <ul className="calendar-legend">
+                        <li><span className="calendar-legend-swatch available" /> Available</li>
+                        <li><span className="calendar-legend-swatch blocked" /> Unavailable</li>
+                        <li><span className="calendar-legend-swatch today" /> Today</li>
+                      </ul>
+                      <p>Select a date to review or update your availability.</p>
+                    </aside>
                   </div>
                   {tutorAvailabilityLoading ? (
                     <p className="catalog-state">Loading your weekly availability...</p>
@@ -4373,7 +5708,7 @@ function App() {
                           <div className="catalog-section-heading">
                             <div>
                               <span className="section-kicker">SELECTED DATE</span>
-                              <h3>{new Date(`${selectedAvailabilityDate}T00:00:00`).toLocaleDateString("id-ID", { dateStyle: "full" })}</h3>
+                              <h3>{new Date(`${selectedAvailabilityDate}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "full" })}</h3>
                             </div>
                             {availability && !availability.hari_ditutup_admin && availability.jam.length > 0 && (
                               <button
@@ -4398,45 +5733,72 @@ function App() {
                             <>
                               <div className="availability-range-form">
                                 <label>
-                                  Unavailable from
+                                  From
                                   <input
-                                    type="time"
+                                    type="text"
+                                    inputMode="text"
+                                    placeholder="--:--"
                                     value={unavailableRangeStart}
-                                    onChange={(event) => setUnavailableRangeStart(event.target.value)}
+                                    aria-label="Unavailable from time, 24-hour format"
+                                    onChange={(event) => {
+                                      const start = normalizeClockTimeInput(event.target.value);
+                                      setUnavailableRangeStart(start);
+                                      if (start && unavailableRangeEnd <= start) setUnavailableRangeEnd("");
+                                    }}
+                                    onBlur={() => {
+                                      const match = /^(\d{1,2}):(\d{2})$/.exec(unavailableRangeStart);
+                                      if (match) {
+                                        setUnavailableRangeStart(`${match[1].padStart(2, "0")}:${match[2]}`);
+                                      }
+                                    }}
                                   />
                                 </label>
+                                <span className="availability-range-separator">to</span>
                                 <label>
                                   Until
                                   <input
-                                    type="time"
+                                    type="text"
+                                    inputMode="text"
+                                    placeholder="--:--"
                                     value={unavailableRangeEnd}
-                                    onChange={(event) => setUnavailableRangeEnd(event.target.value)}
+                                    aria-label="Unavailable until time, 24-hour format"
+                                    onChange={(event) => setUnavailableRangeEnd(normalizeClockTimeInput(event.target.value))}
+                                    onBlur={() => {
+                                      const match = /^(\d{1,2}):(\d{2})$/.exec(unavailableRangeEnd);
+                                      if (match) {
+                                        setUnavailableRangeEnd(`${match[1].padStart(2, "0")}:${match[2]}`);
+                                      }
+                                    }}
                                   />
                                 </label>
                                 <p className="catalog-state">
-                                  Only full two-hour sessions inside this range will be affected.
+                                  Any two-hour session that overlaps this time range will be unavailable to customers.
                                 </p>
                                 {(() => {
+                                  const validRange = isValidClockTime(unavailableRangeStart)
+                                    && isValidClockTime(unavailableRangeEnd)
+                                    && unavailableRangeEnd > unavailableRangeStart;
                                   const matchingSlots = availability.jam.filter((slot) =>
-                                    unavailableRangeStart
-                                    && unavailableRangeEnd
-                                    && slot.waktu_mulai.slice(0, 5) >= unavailableRangeStart
-                                    && slot.waktu_selesai.slice(0, 5) <= unavailableRangeEnd,
+                                    validRange
+                                    && slot.waktu_mulai.slice(0, 5) < unavailableRangeEnd
+                                    && slot.waktu_selesai.slice(0, 5) > unavailableRangeStart,
                                   );
                                   const canBlock = matchingSlots.some((slot) => slot.status === "tersedia");
                                   const canReopen = matchingSlots.some((slot) => slot.status === "libur");
                                   return (
                                     <>
                                       <p className="catalog-state">
-                                        {unavailableRangeStart && unavailableRangeEnd
-                                          ? `${matchingSlots.length} complete session(s) fit in this range.`
-                                          : "Enter a start and end time to preview matching sessions."}
+                                        {validRange
+                                          ? `${matchingSlots.length} possible session start time(s) overlap this range.`
+                                          : unavailableRangeStart || unavailableRangeEnd
+                                            ? "Enter valid 24-hour times (HH:MM), with Until later than From."
+                                            : "Enter a start and end time to preview matching sessions."}
                                       </p>
                                       <div className="availability-range-actions">
                                         <button
                                           className="button-primary"
                                           type="button"
-                                          disabled={!canBlock || availabilityActionBusy || availability.ditutup_seharian}
+                                          disabled={!validRange || !canBlock || availabilityActionBusy || availability.ditutup_seharian}
                                           onClick={() => void updateTutorUnavailableRange("block")}
                                         >
                                           Block range
@@ -4444,7 +5806,7 @@ function App() {
                                         <button
                                           className="button-secondary"
                                           type="button"
-                                          disabled={!canReopen || availabilityActionBusy}
+                                          disabled={!validRange || !canReopen || availabilityActionBusy}
                                           onClick={() => void updateTutorUnavailableRange("reopen")}
                                         >
                                           Reopen range
@@ -4456,16 +5818,26 @@ function App() {
                               </div>
                               <div className="availability-slot-summary">
                                 <h4>Session times for this date</h4>
-                                {availability.jam.map((slot) => (
+                                {[
+                                  ...mergeAvailabilityRanges(availability.jam)
+                                    .filter((range) => range.status !== "libur"),
+                                  ...availability.rentang_libur.map((range) => ({
+                                    start: range.awal,
+                                    end: range.akhir,
+                                    status: "libur",
+                                  })),
+                                ]
+                                  .sort((first, second) => first.start.localeCompare(second.start))
+                                  .map((range) => (
                                   <div
-                                    className={`availability-slot-summary-row availability-time-${slot.status}`}
-                                    key={slot.waktu_mulai}
+                                    className={`availability-slot-summary-row availability-time-${range.status}`}
+                                    key={`${range.start}-${range.end}-${range.status}`}
                                   >
-                                    <strong>{slot.waktu_mulai.slice(0, 5)}–{slot.waktu_selesai.slice(0, 5)}</strong>
+                                    <strong>{formatClockTime(range.start)}–{formatClockTime(range.end)}</strong>
                                     <span>
-                                      {slot.status === "libur" ? "Unavailable"
-                                        : slot.status === "ditahan" ? "Waiting for payment"
-                                          : slot.status === "terpakai" ? "Booked class"
+                                      {range.status === "libur" ? "Unavailable"
+                                        : range.status === "ditahan" ? "Waiting for payment"
+                                          : range.status === "terpakai" ? "Booked class"
                                             : "Available"}
                                     </span>
                                   </div>
@@ -4532,7 +5904,7 @@ function App() {
                             </span>
                             <div>
                               <strong>{proof.penanggung_jawab}</strong>
-                              <span>Pendaftaran #{proof.no_pendaftaran}</span>
+                              <span>Registration #{proof.no_pendaftaran}</span>
                             </div>
                           </div>
                           <div className="payment-amount">{formatPrice(proof.harga_final)}</div>
@@ -4695,7 +6067,7 @@ function App() {
                     <span className="selection-count">{offlineClasses.length} classes</span>
                   </div>
                   <p className="catalog-state">
-                    Lokasi dapat bersifat tentatif dan berubah tergantung kondisi.
+                    Locations are tentative and may change depending on circumstances.
                   </p>
                   {offlineClassesError ? (
                     <p className="form-message error" role="alert">{offlineClassesError}</p>
@@ -4758,242 +6130,387 @@ function App() {
                 <p className="form-message error" role="alert">This page is available to administrators only.</p>
               )}
             </div>
-          ) : (
-            <>
-              <span className="eyebrow"><span className="status-dot" /> YOUR LOGIX LEARNING SPACE</span>
-              <h1 id="auth-title">
-                {mode === "forgot-password"
-                  ? "Recover your account."
-                  : mode === "reset-password"
-                    ? "Choose a new password."
-                    : "Make your next move."}
-              </h1>
-              <p className="panel-description">
-                {mode === "forgot-password"
-                  ? "We’ll send a one-time reset code to the email address on your account."
-                  : mode === "reset-password"
-                    ? "Enter the six-digit code from your email and set a new password."
-                    : "Sign in or create your account to continue your learning journey."}
-              </p>
+          </section>
 
-              {mode === "login" || mode === "register" ? (
-                <div className="mode-switch" role="group" aria-label="Choose an account action">
-                  <button
-                    className={mode === "login" ? "mode-button active" : "mode-button"}
-                    type="button"
-                    aria-pressed={mode === "login"}
-                    onClick={() => { setMode("login"); setError(""); setNotice(""); }}
-                  >Sign in</button>
-                  <button
-                    className={mode === "register" ? "mode-button active" : "mode-button"}
-                    type="button"
-                    aria-pressed={mode === "register"}
-                    onClick={() => { setMode("register"); setError(""); setNotice(""); }}
-                  >Create account</button>
-                </div>
+          {workspace === "reviews" && user.is_admin && (
+            <section className="public-testimonials dashboard-public-testimonials" aria-labelledby="public-testimonials-title">
+              <div className="public-testimonials-heading">
+                <span className="study-kicker">LEARNER STORIES</span>
+                <h2 id="public-testimonials-title">Experiences shared with LOGIX</h2>
+              </div>
+              {publicReviewsError && !publicReviews.length ? (
+                <p className="public-testimonials-state" role="alert">{publicReviewsError}</p>
+              ) : publicReviewsLoading ? (
+                <p className="public-testimonials-state">Loading approved reviews...</p>
+              ) : publicReviews.length ? (
+                <>
+                  {publicReviewsError && (
+                    <p className="public-testimonials-state" role="status">
+                      Unable to refresh reviews. Showing saved reviews.
+                    </p>
+                  )}
+                  <div className="public-testimonial-list">
+                    {publicReviews.map((review) => (
+                      <article className="public-testimonial" key={review.ulasan_id}>
+                        <span className="public-testimonial-author">
+                          {review.nama_tampilan ? (
+                            <strong>{review.nama_tampilan}</strong>
+                          ) : (
+                            <span className="public-testimonial-learner">
+                              <svg aria-hidden="true" viewBox="0 0 24 24">
+                                <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-4.1 0-7 2.1-7 4.5V21h14v-2.5c0-2.4-2.9-4.5-7-4.5Z" />
+                              </svg>
+                              LOGIX learner
+                            </span>
+                          )}
+                        </span>
+                        <ReviewStars rating={review.star_rating} />
+                        <blockquote>{review.ulasan}</blockquote>
+                        <time
+                          className="public-testimonial-date"
+                          dateTime={review.tanggal_ulasan}
+                        >
+                          {formatDateTime(review.tanggal_ulasan)}
+                        </time>
+                      </article>
+                    ))}
+                  </div>
+                </>
               ) : (
-                <button
-                  className="text-button auth-back-button"
-                  type="button"
-                  onClick={() => { setMode("login"); setError(""); setNotice(""); }}
-                >
-                  Back to sign in
-                </button>
+                <p className="public-testimonials-state">Approved learner testimonials will appear here.</p>
               )}
-
-              <form className="auth-form" onSubmit={handleSubmit}>
-                {mode === "register" && (
-                  <>
-                    <label>
-                      Full name
-                      <input name="nama" type="text" autoComplete="name" maxLength={100} required />
-                    </label>
-                    <div className="field-row">
-                      <label>
-                        Student ID
-                        <input name="nim" type="text" autoComplete="username" maxLength={15} required />
-                      </label>
-                      <label>
-                        Degree program
-                        <input name="prodi" type="text" maxLength={100} required />
-                      </label>
-                    </div>
-                  </>
-                )}
-                <label>
-                  Email
-                  <input
-                    name="email"
-                    type="email"
-                    autoComplete="email"
-                    maxLength={100}
-                    value={authEmail}
-                    onChange={(event) => setAuthEmail(event.target.value)}
-                    required
-                  />
-                </label>
-                {mode === "login" || mode === "register" ? (
-                  <label>
-                    Password
-                    <input
-                      name="password"
-                      type="password"
-                      autoComplete={mode === "login" ? "current-password" : "new-password"}
-                      minLength={8}
-                      maxLength={72}
-                      required
-                    />
-                    {mode === "register" && <span className="field-hint">Use at least 8 characters.</span>}
-                  </label>
-                ) : mode === "reset-password" ? (
-                  <>
-                    <label>
-                      Six-digit reset code
-                      <input
-                        name="kode"
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        pattern="[0-9]{6}"
-                        minLength={6}
-                        maxLength={6}
-                        value={resetCode}
-                        onChange={(event) => setResetCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
-                        required
-                      />
-                    </label>
-                    <label>
-                      New password
-                      <input
-                        name="password_baru"
-                        type="password"
-                        autoComplete="new-password"
-                        minLength={8}
-                        maxLength={72}
-                        required
-                      />
-                      <span className="field-hint">Use at least 8 characters.</span>
-                    </label>
-                  </>
-                ) : null}
-                {mode === "login" && (
+            </section>
+          )}
+        </div>
+        {selectedTutorProfile && (
+          <TutorProfileDialog
+            tutor={selectedTutorProfile}
+            subjectNames={courseNamesByCode}
+            isAdmin={Boolean(user?.is_admin)}
+            onClose={() => setSelectedTutorProfile(null)}
+          />
+        )}
+        </AppShell>
+      ) : !showAuthCard ? (
+        <ReferenceLandingPage
+          onJoinUs={(initialMode = "login") => {
+            setMode(initialMode);
+            setError("");
+            setNotice("");
+            setShowAuthCard(true);
+            window.scrollTo({ top: 0, behavior: "smooth" });
+          }}
+          publicReviews={publicReviews}
+        />
+      ) : (
+        <div className="auth-dedicated-wrapper">
+          <section className="auth-dedicated-section" aria-labelledby="auth-title">
+            <div className="auth-dedicated-card-holder">
+              <section className="auth-card-cream auth-card-white" aria-labelledby="auth-title">
+                <div className="auth-card-art" aria-hidden="true">
+                  <svg className="atom-orbits" viewBox="0 0 390 300">
+                    <g className="atom-orbit orbit-one">
+                      <ellipse cx="195" cy="150" rx="132" ry="55" />
+                      <circle className="electron" cx="0" cy="0" r="5">
+                        <animateMotion
+                          dur="3.2s"
+                          path="M195 95 A132 55 0 1 1 195 205 A132 55 0 1 1 195 95"
+                          repeatCount="indefinite"
+                        />
+                      </circle>
+                    </g>
+                    <g className="atom-orbit orbit-two">
+                      <ellipse cx="195" cy="150" rx="132" ry="55" />
+                      <circle className="electron" cx="0" cy="0" r="5">
+                        <animateMotion
+                          dur="4.1s"
+                          path="M195 95 A132 55 0 1 1 195 205 A132 55 0 1 1 195 95"
+                          repeatCount="indefinite"
+                        />
+                      </circle>
+                    </g>
+                  </svg>
                   <button
-                    className="text-button forgot-password-button"
+                    className="study-center"
                     type="button"
-                    onClick={() => { setMode("forgot-password"); setError(""); setNotice(""); }}
+                    aria-label="Replay the LOGIX integral x logo animation"
+                    onClick={replayLogo}
                   >
-                    Forgot password?
+                    <span className="brand-symbol" aria-hidden="true" key={logoReplay}>
+                      <span className="brand-integral math-symbol">∫</span>
+                      <span key={logoXSpin} className={logoXSpin ? "brand-x math-symbol spin" : "brand-x math-symbol"} data-logo-x>x</span>
+                    </span>
+                  </button>
+                </div>
+
+                <div className="auth-card-header">
+                  <h2 id="auth-title">
+                    {mode === "forgot-password"
+                      ? "Reset your password."
+                      : mode === "reset-password"
+                        ? "Set a new password."
+                        : mode === "register"
+                          ? "Create your student account."
+                          : "Sign in to your student account."}
+                  </h2>
+                  <p className="auth-card-description">
+                    {mode === "forgot-password"
+                      ? "Enter your registered email address to receive a six-digit verification code."
+                      : mode === "reset-password"
+                        ? "Enter the six-digit code from your email and choose a new password."
+                        : mode === "register"
+                          ? "Register with your student ID (NIM) and degree program to book tutoring sessions."
+                          : "Manage your course bookings, tutor schedule, downloadable modules, and payment status."}
+                  </p>
+                </div>
+
+                {mode === "login" || mode === "register" ? (
+                  <div className="mode-switch-container">
+                    <div className="mode-switch" role="group" aria-label="Choose an account action">
+                      <button
+                        className={mode === "login" ? "mode-button active" : "mode-button"}
+                        type="button"
+                        aria-pressed={mode === "login"}
+                        onClick={() => { setMode("login"); setError(""); setNotice(""); }}
+                      >Sign in</button>
+                      <button
+                        className={mode === "register" ? "mode-button active" : "mode-button"}
+                        type="button"
+                        aria-pressed={mode === "register"}
+                        onClick={() => { setMode("register"); setError(""); setNotice(""); }}
+                      >Create account</button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    className="text-button auth-back-button"
+                    type="button"
+                    onClick={() => { setMode("login"); setError(""); setNotice(""); }}
+                  >
+                    ← Back to sign in
                   </button>
                 )}
-                {error && <p className="form-message error" role="alert">{error}</p>}
-                {notice && <p className="form-message success" role="status">{notice}</p>}
-                <button className="button-primary" type="submit" disabled={busy}>
-                  {busy
-                    ? "Please wait..."
-                    : mode === "login"
-                      ? "Sign in"
-                      : mode === "register"
-                        ? "Create account"
-                        : mode === "forgot-password"
-                          ? "Send reset code"
-                          : "Reset password"}
-                  {!busy && <span aria-hidden="true">→</span>}
-                </button>
-              </form>
-              <p className="privacy-note">Your account details are used to manage your LOGIX learning services.</p>
-            </>
-          )}
-        </section>
 
-        <aside className="study-panel" aria-label="The LOGIX learning approach">
-          <div className="study-panel-top">BUILT FOR YOUR GROWTH</div>
-          <div className="study-art" aria-hidden="true">
-            <svg className="atom-orbits" viewBox="0 0 390 300">
-              <g className="atom-orbit orbit-one">
-                <ellipse cx="195" cy="150" rx="132" ry="55" />
-                <circle className="electron" cx="0" cy="0" r="5">
-                  <animateMotion
-                    dur="3.2s"
-                    path="M195 95 A132 55 0 1 1 195 205 A132 55 0 1 1 195 95"
-                    repeatCount="indefinite"
-                  />
-                </circle>
-              </g>
-              <g className="atom-orbit orbit-two">
-                <ellipse cx="195" cy="150" rx="132" ry="55" />
-                <circle className="electron" cx="0" cy="0" r="5">
-                  <animateMotion
-                    dur="4.1s"
-                    path="M195 95 A132 55 0 1 1 195 205 A132 55 0 1 1 195 95"
-                    repeatCount="indefinite"
-                  />
-                </circle>
-              </g>
-            </svg>
-            <div className="study-notes">
-              <div className="study-note note-understand"><span>01</span><b>Understand</b></div>
-              <div className="study-note note-practice"><span>02</span><b>Practice</b></div>
-              <div className="study-note note-grow"><span>03</span><b>Grow</b></div>
-            </div>
-            <button
-              className="study-center"
-              type="button"
-              aria-label="Replay the LOGIX integral x logo animation"
-              onClick={replayLogo}
-            >
-              <span className="brand-symbol" aria-hidden="true" key={logoReplay}>
-                <span className="brand-integral math-symbol">∫</span>
-                <span key={logoXSpin} className={logoXSpin ? "brand-x math-symbol spin" : "brand-x math-symbol"} data-logo-x>x</span>
-              </span>
-            </button>
-          </div>
-          <div className="study-panel-copy">
-            <span className="study-kicker">ONE CLEAR STEP AT A TIME</span>
-            <h2>Making complex topics simple with logix</h2>
-            <p>Understand more, one simple step at a time.</p>
-          </div>
-          <section className="public-testimonials" aria-labelledby="public-testimonials-title">
-            <div className="public-testimonials-heading">
-              <span className="study-kicker">LEARNER STORIES</span>
-              <h2 id="public-testimonials-title">Experiences shared with LOGIX</h2>
-            </div>
-            {publicReviewsError ? (
-              <p className="public-testimonials-state" role="alert">{publicReviewsError}</p>
-            ) : publicReviewsLoading ? (
-              <p className="public-testimonials-state">Loading approved reviews...</p>
-            ) : publicReviews.length ? (
-              <div className="public-testimonial-list">
-                {publicReviews.map((review) => (
-                  <article className="public-testimonial" key={review.ulasan_id}>
-                    <span className="public-testimonial-author">
-                      {review.nama_tampilan ? (
-                        <strong>{review.nama_tampilan}</strong>
-                      ) : (
-                        <span className="public-testimonial-learner">
-                          <svg aria-hidden="true" viewBox="0 0 24 24">
-                            <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-4.1 0-7 2.1-7 4.5V21h14v-2.5c0-2.4-2.9-4.5-7-4.5Z" />
+                <form className="auth-form auth-form-cream" onSubmit={handleSubmit}>
+                  {mode === "register" && (
+                    <>
+                      <div className="floating-field">
+                        <input
+                          id="register-nama"
+                          name="nama"
+                          type="text"
+                          autoComplete="name"
+                          maxLength={100}
+                          placeholder=" "
+                          required
+                        />
+                        <label htmlFor="register-nama">Full name</label>
+                      </div>
+                      <div className="field-row">
+                        <div className="floating-field">
+                          <input
+                            id="register-nim"
+                            name="nim"
+                            type="text"
+                            autoComplete="username"
+                            maxLength={15}
+                            placeholder=" "
+                            required
+                          />
+                          <label htmlFor="register-nim">IPB Student ID (NIM)</label>
+                        </div>
+                        <div className="floating-field">
+                          <input
+                            id="register-prodi"
+                            name="prodi"
+                            type="text"
+                            maxLength={100}
+                            placeholder=" "
+                            required
+                          />
+                          <label htmlFor="register-prodi">Degree program</label>
+                        </div>
+                      </div>
+                      <div className="floating-field">
+                        <input
+                          id="register-no-hp"
+                          name="no_hp"
+                          type="tel"
+                          autoComplete="tel"
+                          maxLength={20}
+                          placeholder=" "
+                          required
+                        />
+                        <label htmlFor="register-no-hp">Phone number (WhatsApp)</label>
+                      </div>
+                    </>
+                  )}
+                  <div className="floating-field">
+                    <input
+                      id="auth-email"
+                      name="email"
+                      type="email"
+                      autoComplete="email"
+                      maxLength={100}
+                      placeholder=" "
+                      value={authEmail}
+                      onChange={(event) => setAuthEmail(event.target.value)}
+                      required
+                    />
+                    <label htmlFor="auth-email">Email</label>
+                  </div>
+                  {mode === "login" || mode === "register" ? (
+                    <div className="field-group">
+                      <div className="floating-field password-field">
+                        <input
+                          id="auth-password"
+                          name="password"
+                          type="password"
+                          autoComplete={mode === "login" ? "current-password" : "new-password"}
+                          minLength={8}
+                          maxLength={72}
+                          placeholder=" "
+                          required
+                        />
+                        <label htmlFor="auth-password">Password</label>
+                        <button
+                          type="button"
+                          className="password-toggle-btn"
+                          aria-label="Toggle password visibility"
+                          onClick={(e) => {
+                            const input = e.currentTarget.parentElement?.querySelector("input");
+                            if (input) {
+                              const isPassword = input.type === "password";
+                              input.type = isPassword ? "text" : "password";
+                              e.currentTarget.classList.toggle("is-visible", isPassword);
+                              e.currentTarget.setAttribute("aria-label", isPassword ? "Hide password" : "Show password");
+                            }
+                          }}
+                        >
+                          <svg className="eye-icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5ZM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5Zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3Z" />
                           </svg>
-                          Peserta LOGIX
-                        </span>
-                      )}
-                    </span>
-                    <ReviewStars rating={review.star_rating} />
-                    <blockquote>{review.ulasan}</blockquote>
-                    <time
-                      className="public-testimonial-date"
-                      dateTime={review.tanggal_ulasan}
+                          <svg className="eye-slash-icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                            <path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.44-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7ZM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27ZM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2Zm4.31-.78 3.15 3.15.02-.17c0-1.66-1.34-3-3-3l-.17.02Z" />
+                          </svg>
+                        </button>
+                      </div>
+                      {mode === "register" && <span className="field-hint">Use at least 8 characters.</span>}
+                    </div>
+                  ) : mode === "reset-password" ? (
+                    <>
+                      <div className="floating-field">
+                        <input
+                          id="reset-code"
+                          name="kode"
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          pattern="[0-9]{6}"
+                          minLength={6}
+                          maxLength={6}
+                          placeholder=" "
+                          value={resetCode}
+                          onChange={(event) => setResetCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                          required
+                        />
+                        <label htmlFor="reset-code">Six-digit reset code</label>
+                      </div>
+                      <div className="field-group">
+                        <div className="floating-field password-field">
+                          <input
+                            id="reset-password-baru"
+                            name="password_baru"
+                            type="password"
+                            autoComplete="new-password"
+                            minLength={8}
+                            maxLength={72}
+                            placeholder=" "
+                            required
+                          />
+                          <label htmlFor="reset-password-baru">New password</label>
+                          <button
+                            type="button"
+                            className="password-toggle-btn"
+                            aria-label="Toggle password visibility"
+                            onClick={(e) => {
+                              const input = e.currentTarget.parentElement?.querySelector("input");
+                              if (input) {
+                                const isPassword = input.type === "password";
+                                input.type = isPassword ? "text" : "password";
+                                e.currentTarget.classList.toggle("is-visible", isPassword);
+                                e.currentTarget.setAttribute("aria-label", isPassword ? "Hide password" : "Show password");
+                              }
+                            }}
+                          >
+                            <svg className="eye-icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                              <path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5ZM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5Zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3Z" />
+                            </svg>
+                            <svg className="eye-slash-icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor">
+                              <path d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.44-4.75-1.73-4.39-6-7.5-11-7.5-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7ZM2 4.27l2.28 2.28.46.46C3.08 8.3 1.78 10.02 1 12c1.73 4.39 6 7.5 11 7.5 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27ZM7.53 9.8l1.55 1.55c-.05.21-.08.43-.08.65 0 1.66 1.34 3 3 3 .22 0 .44-.03.65-.08l1.55 1.55c-.67.33-1.41.53-2.2.53-2.76 0-5-2.24-5-5 0-.79.2-1.53.53-2.2Zm4.31-.78 3.15 3.15.02-.17c0-1.66-1.34-3-3-3l-.17.02Z" />
+                            </svg>
+                          </button>
+                        </div>
+                        <span className="field-hint">Use at least 8 characters.</span>
+                      </div>
+                    </>
+                  ) : null}
+                  {mode === "login" && (
+                    <button
+                      className="text-button forgot-password-button"
+                      type="button"
+                      onClick={() => { setMode("forgot-password"); setError(""); setNotice(""); }}
                     >
-                      {formatDateTime(review.tanggal_ulasan)}
-                    </time>
-                  </article>
-                ))}
-              </div>
-            ) : (
-              <p className="public-testimonials-state">Approved learner testimonials will appear here.</p>
-            )}
+                      Forgot password?
+                    </button>
+                  )}
+                  {error && (
+                    <p className="form-message error" role="alert">
+                      <svg className="message-icon" aria-hidden="true" viewBox="0 0 20 20" fill="currentColor">
+                        <path fillRule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-7 4a1 1 0 1 1-2 0 1 1 0 0 1 2 0Zm-1-9a1 1 0 0 0-1 1v4a1 1 0 1 0 2 0V6a1 1 0 0 0-1-1Z" clipRule="evenodd" />
+                      </svg>
+                      <span>{error}</span>
+                    </p>
+                  )}
+                  {notice && (
+                    <p className="form-message success" role="status">
+                      <svg className="message-icon" aria-hidden="true" viewBox="0 0 20 20" fill="currentColor">
+                        <path fillRule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.857-9.809a.75.75 0 0 0-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 1 0-1.06 1.061l2.5 2.5a.75.75 0 0 0 1.137-.089l4-5.5Z" clipRule="evenodd" />
+                      </svg>
+                      <span>{notice}</span>
+                    </p>
+                  )}
+                  <button className="button-primary auth-submit-btn" type="submit" disabled={busy}>
+                    {busy ? (
+                      <span className="btn-spinner-label">
+                        <svg className="btn-spinner" viewBox="0 0 24 24" aria-hidden="true">
+                          <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" opacity="0.25" />
+                          <path fill="currentColor" d="M4 12a8 8 0 0 1 8-8V0C5.373 0 0 5.373 0 12h4Z" />
+                        </svg>
+                        <span>Please wait...</span>
+                      </span>
+                    ) : (
+                      <>
+                        <span>
+                          {mode === "login"
+                            ? "Sign in"
+                            : mode === "register"
+                              ? "Create account"
+                              : mode === "forgot-password"
+                                ? "Send reset code"
+                                : "Reset password"}
+                        </span>
+                        <span aria-hidden="true">→</span>
+                      </>
+                    )}
+                  </button>
+                </form>
+                <p className="privacy-note">Your account details are used solely to manage your LOGIX sessions and study materials.</p>
+              </section>
+            </div>
           </section>
-        </aside>
-      </div>
+        </div>
+      )}
 
       {proofPreview && (
         <div
@@ -5012,7 +6529,7 @@ function App() {
             <div className="proof-preview-header">
               <div>
                 <span className="section-kicker">PAYMENT EVIDENCE</span>
-                <h2 id="proof-preview-title">Bukti pembayaran #{proofPreview.buktiId}</h2>
+                <h2 id="proof-preview-title">Payment proof #{proofPreview.buktiId}</h2>
               </div>
               <button
                 className="proof-preview-close"
@@ -5025,17 +6542,17 @@ function App() {
             </div>
             <div className="proof-preview-content">
               {proofPreview.contentType.startsWith("image/") ? (
-                <img src={proofPreview.url} alt={`Bukti pembayaran #${proofPreview.buktiId}`} />
+                <img src={proofPreview.url} alt={`Payment proof #${proofPreview.buktiId}`} />
               ) : proofPreview.contentType === "application/pdf" ? (
                 <iframe
                   src={proofPreview.url}
-                  title={`Bukti pembayaran #${proofPreview.buktiId}`}
+                  title={`Payment proof #${proofPreview.buktiId}`}
                 />
               ) : (
                 <div className="proof-preview-download">
                   <p>This file format cannot be previewed in the browser.</p>
                   <a href={proofPreview.url} download={`bukti-${proofPreview.buktiId}`}>
-                    Download bukti pembayaran
+                    Download payment proof
                   </a>
                 </div>
               )}
@@ -5044,45 +6561,6 @@ function App() {
         </div>
       )}
 
-      <nav className="social-links-corner" aria-label="Hubungi LOGIX">
-        <a
-          className="social-link social-link-whatsapp"
-          href="https://wa.me/6281772329978"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Hubungi LOGIX melalui WhatsApp"
-          title="WhatsApp LOGIX"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <path className="whatsapp-bubble" d="M20.2 11.5a8.2 8.2 0 0 1-12.1 7.2L3.5 20l1.3-4.4a8.2 8.2 0 1 1 15.4-4.1Z" />
-            <path
-              className="whatsapp-phone"
-              d="M8.1 6.8c-.3.1-.8.9-.8 1.5 0 .7.5 1.8 1.6 2.9 1.2 1.3 2.4 2.2 3.7 2.7 1 .4 1.7.3 2.1 0 .4-.3.7-.9.7-1.2 0-.2-.1-.3-.4-.5l-1.5-.7c-.2-.1-.4-.1-.5.1l-.6.7c-.2.2-.3.2-.5.1-.6-.3-1.2-.6-1.7-1.2-.5-.5-.9-1-1.1-1.4-.1-.2 0-.4.1-.5l.5-.6c.1-.2.2-.3.1-.5l-.7-1.4c-.1-.2-.3-.3-.5-.3Z"
-            />
-          </svg>
-          <span>WhatsApp</span>
-        </a>
-        <a
-          className="social-link social-link-instagram"
-          href="https://instagram.com/logix_edu"
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label="Kunjungi Instagram LOGIX"
-          title="Instagram LOGIX"
-        >
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
-            <circle cx="12" cy="12" r="4" />
-            <circle className="social-icon-dot" cx="17.6" cy="6.8" r="1" />
-          </svg>
-          <span>Instagram</span>
-        </a>
-      </nav>
-
-      <footer className="page-footer">
-        <span>© LOGIX Education</span>
-        <span>Making complex topics simple with logix</span>
-      </footer>
     </main>
   );
 }

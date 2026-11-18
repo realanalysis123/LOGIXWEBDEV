@@ -60,7 +60,7 @@ def ambil_pengguna(nim: str) -> dict | None:
     # peran dihitung dari database setiap kali, bukan dari isi token
     with pool.connection() as conn:
         return conn.execute(
-            """SELECT a.nim, a.nama, a.email, a.is_admin,
+            """SELECT a.nim, a.nama, a.prodi, a.no_hp, a.email, a.is_admin,
                       EXISTS (SELECT 1 FROM tutor t WHERE t.nim = a.nim AND t.aktif) AS is_tutor,
                       EXISTS (SELECT 1 FROM pelanggan p WHERE p.nim = a.nim) AS is_pelanggan
                FROM anggota a WHERE a.nim = %s""",

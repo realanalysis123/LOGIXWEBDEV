@@ -110,10 +110,13 @@ dengan jumlah sesi paket mata kuliah tersebut.
 | `POST /pendaftaran/{no}/bayar` | admin | `konfirmasi_pembayaran` (transfer manual dulu; gateway menyusul) |
 | `POST/DELETE /tutor/libur` | tutor | `tandai_libur`, `hapus_libur` |
 | `GET/POST/DELETE /admin/tutup-tanggal` | admin | lihat tanggal tertutup, tutup tanggal untuk semua pelanggan, atau buka kembali tanggal |
+| `POST /referral/cek` | pelanggan | validasi kode referral (aktif, belum kedaluwarsa, kuota tersedia) sebelum submit |
+| `GET/POST /admin/referral`, `POST /admin/referral/batch`, `PATCH/DELETE /admin/referral/{kode}` | admin | buat kode referral (tunggal/batch), kelola kuota/status, dan pantau pemakaian |
 
 ## Tugas berkala
 - `SELECT lepas_kedaluwarsa()` tiap 1 menit.
-- `kirim_email_antrian.py` tiap 1-5 menit (membaca tabel `notifikasi_email`, status `antri`).
+- Layanan otomatis memeriksa antrean `notifikasi_email` setiap 10 detik; pengiriman aktual
+  tetap bergantung pada koneksi SMTP dan penyedia email.
 - Sebelum memakai endpoint reset password, jalankan `migrations/001_kode_reset_password.sql`
   pada database yang sesuai. Email reset dikirim melalui antrean `notifikasi_email`.
 - Untuk mendukung pilihan jam mulai setiap 1 jam dan mencegah jadwal yang berbenturan,
@@ -160,6 +163,17 @@ dengan jumlah sesi paket mata kuliah tersebut.
   `migrations/013_moderasi_ulasan.sql` pada database yang sesuai.
 - Untuk menambahkan testimoni dari sumber eksternal dengan nama publik dan mengedit nama/isi/rating,
   jalankan `migrations/014_nama_ulasan_admin.sql` setelah migrasi 013.
+- Untuk memblokir rentang waktu tutor secara bebas, membuat blok seharian yang menutup tanggal
+  pada kalender pelanggan, dan mencegah pemesanan yang bertumpang tindih, jalankan
+  `migrations/017_rentang_libur_tutor.sql` setelah migrasi 016. Blok lama akan dipindahkan otomatis.
+- Untuk menolak pemesanan pada hari yang sama dan hanya mengizinkan jadwal mulai besok, jalankan
+  `migrations/018_booking_mulai_besok.sql` setelah migrasi 017. Batas ini berdasarkan tanggal,
+  bukan jam pemesanan.
+- Untuk mendukung manajemen kode referral oleh admin (`aktif`, `maks_pemakaian`, `berlaku_sampai`,
+  `catatan`) beserta diskon per peserta (tabel `pendaftaran_referral`, maksimal 1 kode per peserta,
+  dapat dimasukkan oleh penanggung jawab saat booking atau diklaim peserta melalui
+  `POST /pendaftaran/{no}/referral` sebelum bukti bayar dikirim), jalankan
+  `migrations/021_kode_referral_admin.sql` pada database yang sesuai.
 
 ## Keamanan
 - Pelanggan hanya boleh melihat dan mengubah pendaftarannya sendiri (cek `pendaftaran.nim`).

@@ -8,8 +8,76 @@ from psycopg.types.json import Jsonb
 from app.auth import pengguna_saat_ini
 from app.db import pool
 from app.paket import jumlah_materi_paket
+from app.routers.referral import cek_dan_kunci_referral, normalisasi_kode
 
 router = APIRouter(tags=["pendaftaran"])
+
+
+class PasangReferralPayload(BaseModel):
+    kode: str = Field(min_length=1, max_length=50)
+
+
+def _kumpulkan_referral_awal(data: "PendaftaranBaru") -> list[str]:
+    kandidat: list[str] = []
+    seen: set[str] = set()
+    for raw in [data.kode_referral, *data.kode_referrals]:
+        if raw and raw.strip():
+            kode = normalisasi_kode(raw)
+            if kode not in seen:
+                seen.add(kode)
+                kandidat.append(kode)
+    return kandidat
+
+
+def _hitung_harga_final_per_peserta(
+    harga_awal: float,
+    referrals: list[dict],
+    jumlah_peserta: int,
+) -> int:
+    total_persen = sum(float(item["diskon_persen"]) for item in referrals)
+    peserta = max(1, int(jumlah_peserta))
+    faktor = max(0.0, 1.0 - total_persen / (100.0 * peserta))
+    return int(round(float(harga_awal) * faktor))
+
+
+def _daftar_referral_pendaftaran(conn, no: int) -> list[dict]:
+    try:
+        rows = conn.execute(
+            """SELECT pr.kode_referral AS kode,
+                      pr.diskon_persen,
+                      pr.nim_peserta,
+                      a.nama AS nama_peserta
+               FROM pendaftaran_referral pr
+               LEFT JOIN anggota a ON a.nim = pr.nim_peserta
+               WHERE pr.no_pendaftaran = %s
+               ORDER BY pr.ditambahkan ASC, pr.kode_referral ASC""",
+            (no,),
+        ).fetchall()
+        return [
+            {
+                "kode": row["kode"],
+                "diskon_persen": float(row["diskon_persen"]),
+                "nim_peserta": row["nim_peserta"],
+                "nama_peserta": row["nama_peserta"],
+            }
+            for row in rows
+        ]
+    except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn):
+        row = conn.execute(
+            """SELECT p.kode_referral AS kode, COALESCE(kr.diskon_persen, 10) AS diskon_persen
+               FROM pendaftaran p
+               LEFT JOIN kode_referral kr ON upper(kr.kode) = upper(p.kode_referral)
+               WHERE p.no_pendaftaran = %s AND p.kode_referral IS NOT NULL""",
+            (no,),
+        ).fetchone()
+        if not row:
+            return []
+        return [{
+            "kode": row["kode"],
+            "diskon_persen": float(row["diskon_persen"]),
+            "nim_peserta": None,
+            "nama_peserta": None,
+        }]
 
 
 class PesertaBaru(BaseModel):
@@ -45,6 +113,7 @@ class PendaftaranBaru(BaseModel):
     ] | None = None
     tutor_nim: str | None = None
     kode_referral: str | None = None
+    kode_referrals: list[str] = Field(default_factory=list)
     kode_mk: list[str] = Field(min_length=1)
     modul_ids: list[str] = Field(min_length=1)
     peserta_tambahan: list[PesertaBaru] = Field(default=[], max_length=9)
@@ -180,6 +249,21 @@ def buat_pendaftaran(data: PendaftaranBaru, pengguna: dict = Depends(pengguna_sa
                 raise HTTPException(status_code=400, detail="Materi tidak sesuai dengan mata kuliah pilihan")
             kode_mk = sorted(selected_codes)
 
+            kandidat_referral = _kumpulkan_referral_awal(data)
+            jumlah_peserta_rencana = 1 + len(data.peserta_tambahan)
+            if len(kandidat_referral) > jumlah_peserta_rencana:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Jumlah kode referral tidak boleh melebihi jumlah peserta dalam kelas",
+                )
+            referral_valid: list[dict] = [
+                cek_dan_kunci_referral(conn, kode, lock=True)
+                for kode in kandidat_referral
+            ]
+            kode_referral_bersih: str | None = (
+                referral_valid[0]["kode"] if referral_valid else None
+            )
+
             no = conn.execute(
                 "SELECT buat_pendaftaran(%s, %s, %s, %s, %s) AS no",
                 (
@@ -187,7 +271,7 @@ def buat_pendaftaran(data: PendaftaranBaru, pengguna: dict = Depends(pengguna_sa
                     data.tipe_paket_id,
                     first_package_id if data.pilihan_matkul else data.paket_sesi_id,
                     first_tutor_nim if data.pilihan_matkul else data.tutor_nim,
-                    data.kode_referral,
+                    kode_referral_bersih,
                 ),
             ).fetchone()["no"]
             updated = conn.execute(
@@ -213,11 +297,6 @@ def buat_pendaftaran(data: PendaftaranBaru, pengguna: dict = Depends(pengguna_sa
                             pilihan.lokasi_offline,
                         ),
                     )
-                    conn.execute(
-                        """INSERT INTO pendaftaran_matkul (no_pendaftaran, kode_mk)
-                           VALUES (%s, %s)""",
-                        (no, pilihan.kode_mk),
-                    )
                     paket_matkul = conn.execute(
                         """SELECT jumlah_sesi, mode FROM paket_sesi
                            WHERE paket_sesi_id = %s""",
@@ -235,25 +314,42 @@ def buat_pendaftaran(data: PendaftaranBaru, pengguna: dict = Depends(pengguna_sa
                                VALUES (%s, %s, %s, %s)""",
                             (no, pilihan.kode_mk, sesi_ke, modul_id),
                         )
-                        conn.execute(
-                            """INSERT INTO pendaftaran_modul
-                               (no_pendaftaran, sesi_ke, modul_id)
-                               VALUES (%s, %s, %s)""",
-                            (no, sesi_ke, modul_id),
-                        )
             else:
-                conn.execute("SELECT pilih_materi(%s, %s)", (no, kode_mk))
+                modul_kode_map = {item["modul_id"]: item["kode_mk"] for item in modul}
+                for mk_kode in kode_mk:
+                    conn.execute(
+                        """INSERT INTO pendaftaran_matkul_paket
+                           (no_pendaftaran, kode_mk, tutor_nim, paket_sesi_id,
+                            jenis_kelas, lokasi_offline)
+                           VALUES (%s, %s, %s, %s, %s, %s)""",
+                        (
+                            no,
+                            mk_kode,
+                            data.tutor_nim,
+                            data.paket_sesi_id,
+                            data.jenis_kelas,
+                            data.lokasi_offline,
+                        ),
+                    )
                 for index, modul_id in enumerate(data.modul_ids):
                     sesi_ke = index * paket["jumlah_sesi"] // jumlah_materi + 1
                     conn.execute(
-                        """INSERT INTO pendaftaran_modul (no_pendaftaran, sesi_ke, modul_id)
-                           VALUES (%s, %s, %s)""",
-                        (no, sesi_ke, modul_id),
+                        """INSERT INTO pendaftaran_modul_per_matkul
+                           (no_pendaftaran, kode_mk, sesi_ke, modul_id)
+                           VALUES (%s, %s, %s, %s)""",
+                        (no, modul_kode_map[modul_id], sesi_ke, modul_id),
                     )
             for p in data.peserta_tambahan:
                 conn.execute(
                     "SELECT tambah_peserta(%s, %s, %s, %s, %s)",
                     (no, p.nim, p.nama, p.prodi, p.email),
+                )
+            for item_ref in referral_valid:
+                conn.execute(
+                    """INSERT INTO pendaftaran_referral (no_pendaftaran, kode_referral, diskon_persen)
+                       VALUES (%s, %s, %s)
+                       ON CONFLICT (no_pendaftaran, kode_referral) DO NOTHING""",
+                    (no, item_ref["kode"], item_ref["diskon_persen"]),
                 )
         except (
             psycopg.errors.UndefinedTable,
@@ -271,7 +367,7 @@ def buat_pendaftaran(data: PendaftaranBaru, pengguna: dict = Depends(pengguna_sa
         ringkasan = conn.execute(
             """SELECT p.no_pendaftaran, p.status, p.jenis_kelas,
                       (SELECT count(*) FROM peserta_pendaftaran WHERE no_pendaftaran = p.no_pendaftaran) AS jumlah_peserta,
-                      (SELECT count(*) FROM pendaftaran_matkul WHERE no_pendaftaran = p.no_pendaftaran) AS jumlah_materi
+                      (SELECT count(*) FROM pendaftaran_matkul_paket WHERE no_pendaftaran = p.no_pendaftaran) AS jumlah_materi
                FROM pendaftaran p WHERE p.no_pendaftaran = %s""",
             (no,),
         ).fetchone()
@@ -291,26 +387,36 @@ class Pengajuan(BaseModel):
 def ajukan_pendaftaran(no: int, data: Pengajuan, pengguna: dict = Depends(pengguna_saat_ini)):
     with pool.connection() as conn:
         pemilik = conn.execute(
-            "SELECT nim FROM pendaftaran WHERE no_pendaftaran = %s", (no,)
+            "SELECT nim, kode_referral FROM pendaftaran WHERE no_pendaftaran = %s", (no,)
         ).fetchone()
         if not pemilik or pemilik["nim"] != pengguna["nim"]:
             raise HTTPException(status_code=404, detail="Pendaftaran tidak ditemukan")
+        referrals = _daftar_referral_pendaftaran(conn, no)
+        kode_untuk_cek = [item["kode"] for item in referrals]
+        if not kode_untuk_cek and pemilik["kode_referral"]:
+            kode_untuk_cek = [pemilik["kode_referral"]]
+        for kode_ref in kode_untuk_cek:
+            cek_dan_kunci_referral(
+                conn,
+                kode_ref,
+                lock=True,
+                kecuali_no=no,
+            )
         try:
-            has_per_course = conn.execute(
-                """SELECT EXISTS (
-                       SELECT 1 FROM pendaftaran_matkul_paket WHERE no_pendaftaran = %s
-                   ) AS ada""",
-                (no,),
-            ).fetchone()["ada"]
-            if has_per_course:
-                registered_codes = {
-                    row["kode_mk"]
-                    for row in conn.execute(
-                        """SELECT kode_mk FROM pendaftaran_matkul_paket
-                           WHERE no_pendaftaran = %s""",
-                        (no,),
-                    ).fetchall()
-                }
+            registered_codes = {
+                row["kode_mk"]
+                for row in conn.execute(
+                    """SELECT kode_mk FROM pendaftaran_matkul_paket
+                       WHERE no_pendaftaran = %s""",
+                    (no,),
+                ).fetchall()
+            }
+            if data.sesi_per_matkul:
+                if data.sesi:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Gunakan jadwal per mata kuliah untuk pendaftaran ini",
+                    )
                 if set(data.sesi_per_matkul) != registered_codes:
                     raise HTTPException(
                         status_code=400,
@@ -325,25 +431,25 @@ def ajukan_pendaftaran(no: int, data: Pengajuan, pengguna: dict = Depends(penggu
                     for kode_mk, pilihan in data.sesi_per_matkul.items()
                     for item in pilihan
                 ]
-                if data.sesi:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Gunakan jadwal per mata kuliah untuk pendaftaran ini",
-                    )
-                conn.execute(
-                    "SELECT ajukan_pendaftaran_per_matkul(%s, %s)",
-                    (no, Jsonb(sesi)),
-                )
+            elif data.sesi and len(registered_codes) == 1:
+                kode_mk_tunggal = next(iter(registered_codes))
+                sesi = [
+                    {
+                        "kode_mk": kode_mk_tunggal,
+                        "tanggal": item.tanggal.isoformat(),
+                        "jam_mulai": item.jam_mulai.isoformat(),
+                    }
+                    for item in data.sesi
+                ]
             else:
-                if data.sesi_per_matkul:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Pendaftaran ini menggunakan format jadwal lama",
-                    )
-                conn.execute(
-                    "SELECT ajukan_pendaftaran(%s, %s, %s)",
-                    (no, [s.tanggal for s in data.sesi], [s.jam_mulai for s in data.sesi]),
+                raise HTTPException(
+                    status_code=400,
+                    detail="Jadwal harus dipilih untuk setiap mata kuliah",
                 )
+            conn.execute(
+                "SELECT ajukan_pendaftaran_per_matkul(%s, %s)",
+                (no, Jsonb(sesi)),
+            )
         except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn, psycopg.errors.UndefinedFunction) as e:
             raise HTTPException(
                 status_code=503,
@@ -352,10 +458,11 @@ def ajukan_pendaftaran(no: int, data: Pengajuan, pengguna: dict = Depends(penggu
         except psycopg.errors.RaiseException as e:
             raise HTTPException(status_code=400, detail=e.diag.message_primary)
         hasil = conn.execute(
-            """SELECT no_pendaftaran, status, harga_awal, harga_final, batas_bayar
+            """SELECT no_pendaftaran, status, harga_awal, harga_final, batas_bayar, kode_referral
                FROM pendaftaran WHERE no_pendaftaran = %s""",
             (no,),
         ).fetchone()
+        hasil["kode_referrals"] = _daftar_referral_pendaftaran(conn, no)
         hasil["jadwal"] = conn.execute(
             """SELECT tanggal, waktu_mulai, waktu_selesai FROM ketersediaan_tutor
                WHERE no_pendaftaran = %s ORDER BY tanggal, waktu_mulai""",
@@ -385,6 +492,26 @@ def _ambil_akses(conn, no: int, nim: str):
     ).fetchone()
     if hasil:
         hasil["detail_matkul"] = _detail_per_matkul(conn, no)
+        hasil["kode_referrals"] = _daftar_referral_pendaftaran(conn, no)
+        peserta_row = conn.execute(
+            "SELECT COUNT(*) AS jumlah FROM peserta_pendaftaran WHERE no_pendaftaran = %s",
+            (no,),
+        ).fetchone()
+        hasil["jumlah_peserta"] = max(1, int(peserta_row["jumlah"])) if peserta_row else 1
+        bukti_terkunci = conn.execute(
+            """SELECT 1 FROM bukti_pembayaran
+               WHERE no_pendaftaran = %s AND status IN ('menunggu', 'disetujui')
+               LIMIT 1""",
+            (no,),
+        ).fetchone()
+        hasil["bisa_tambah_referral"] = (
+            hasil["status"] in ("draft", "menunggu_pembayaran")
+            and not bukti_terkunci
+            and len(hasil["kode_referrals"]) < hasil["jumlah_peserta"]
+        )
+        hasil["sudah_klaim_referral"] = any(
+            item["nim_peserta"] == nim for item in hasil["kode_referrals"]
+        )
     return hasil
 
 
@@ -438,9 +565,16 @@ def pendaftaran_saya(pengguna: dict = Depends(pengguna_saat_ini)):
         rows = conn.execute(
             """SELECT p.no_pendaftaran, p.status, p.jenis_kelas,
                       ko.link_meeting, kf.ruangan,
-                      p.tanggal_daftar, p.harga_final, p.batas_bayar,
+                      p.tanggal_daftar, p.harga_awal, p.harga_final, p.batas_bayar, p.kode_referral,
                       tp.nama_tipe, ps.jumlah_sesi, ps.mode, tt.nama AS tutor,
                       jadwal.ringkasan AS jadwal,
+                      (SELECT COUNT(*) FROM peserta_pendaftaran pp
+                       WHERE pp.no_pendaftaran = p.no_pendaftaran) AS jumlah_peserta,
+                      EXISTS (
+                          SELECT 1 FROM bukti_pembayaran bp
+                          WHERE bp.no_pendaftaran = p.no_pendaftaran
+                            AND bp.status IN ('menunggu', 'disetujui')
+                      ) AS bukti_terkunci,
                       CASE WHEN p.nim = %(nim)s THEN 'penanggung jawab' ELSE 'peserta' END AS peran
                FROM pendaftaran p
                JOIN tipe_paket tp ON tp.tipe_paket_id = p.tipe_paket_id
@@ -467,7 +601,19 @@ def pendaftaran_saya(pengguna: dict = Depends(pengguna_saat_ini)):
             {"nim": pengguna["nim"]},
         ).fetchall()
         for item in rows:
-               item["detail_matkul"] = _detail_per_matkul(conn, item["no_pendaftaran"])
+            no_reg = item["no_pendaftaran"]
+            item["detail_matkul"] = _detail_per_matkul(conn, no_reg)
+            item["kode_referrals"] = _daftar_referral_pendaftaran(conn, no_reg)
+            item["jumlah_peserta"] = max(1, int(item.get("jumlah_peserta") or 1))
+            bukti_terkunci = bool(item.pop("bukti_terkunci", False))
+            item["bisa_tambah_referral"] = (
+                item["status"] in ("draft", "menunggu_pembayaran")
+                and not bukti_terkunci
+                and len(item["kode_referrals"]) < item["jumlah_peserta"]
+            )
+            item["sudah_klaim_referral"] = any(
+                ref["nim_peserta"] == pengguna["nim"] for ref in item["kode_referrals"]
+            )
         return rows
 
 
@@ -483,8 +629,8 @@ def detail_pendaftaran(no: int, pengguna: dict = Depends(pengguna_saat_ini)):
                JOIN anggota a ON a.nim = pp.nim WHERE pp.no_pendaftaran = %s ORDER BY a.nama""", (no,)
         ).fetchall()
         hasil["materi"] = conn.execute(
-            """SELECT mk.kode_mk, mk.nama_mk FROM pendaftaran_matkul pm
-               JOIN mata_kuliah mk ON mk.kode_mk = pm.kode_mk WHERE pm.no_pendaftaran = %s ORDER BY mk.kode_mk""", (no,)
+            """SELECT mk.kode_mk, mk.nama_mk FROM pendaftaran_matkul_paket pmp
+               JOIN mata_kuliah mk ON mk.kode_mk = pmp.kode_mk WHERE pmp.no_pendaftaran = %s ORDER BY mk.kode_mk""", (no,)
         ).fetchall()
         hasil["jadwal"] = conn.execute(
             """SELECT kode_mk, tanggal, waktu_mulai, waktu_selesai, status FROM ketersediaan_tutor
@@ -503,6 +649,118 @@ def detail_pendaftaran(no: int, pengguna: dict = Depends(pengguna_saat_ini)):
                    WHERE no_pendaftaran = %s ORDER BY bukti_id""", (no,)
             ).fetchall()
     return hasil
+
+
+@router.post("/pendaftaran/{no}/referral")
+def tambah_referral_pendaftaran(
+    no: int,
+    data: PasangReferralPayload,
+    pengguna: dict = Depends(pengguna_saat_ini),
+):
+    with pool.connection() as conn:
+        conn.execute("SELECT lepas_kedaluwarsa()")
+        reg = conn.execute(
+            """SELECT p.no_pendaftaran, p.nim, p.status, p.harga_awal, p.harga_final, p.kode_referral,
+                      EXISTS (
+                          SELECT 1 FROM peserta_pendaftaran x
+                          WHERE x.no_pendaftaran = p.no_pendaftaran AND x.nim = %(nim)s
+                      ) AS terdaftar_peserta
+               FROM pendaftaran p
+               WHERE p.no_pendaftaran = %(no)s
+               FOR UPDATE""",
+            {"no": no, "nim": pengguna["nim"]},
+        ).fetchone()
+        if not reg or (reg["nim"] != pengguna["nim"] and not reg["terdaftar_peserta"]):
+            raise HTTPException(status_code=404, detail="Pendaftaran tidak ditemukan")
+        if reg["status"] not in ("draft", "menunggu_pembayaran"):
+            raise HTTPException(
+                status_code=400,
+                detail="Kode referral hanya dapat ditambahkan pada pendaftaran draft atau menunggu pembayaran",
+            )
+
+        bukti_terkunci = conn.execute(
+            """SELECT 1 FROM bukti_pembayaran
+               WHERE no_pendaftaran = %s AND status IN ('menunggu', 'disetujui')
+               LIMIT 1""",
+            (no,),
+        ).fetchone()
+        if bukti_terkunci:
+            raise HTTPException(
+                status_code=409,
+                detail="Bukti pembayaran sudah dikirim atau disetujui, kode referral tidak dapat ditambahkan",
+            )
+
+        peserta_row = conn.execute(
+            "SELECT COUNT(*) AS jumlah FROM peserta_pendaftaran WHERE no_pendaftaran = %s",
+            (no,),
+        ).fetchone()
+        jumlah_peserta = max(1, int(peserta_row["jumlah"])) if peserta_row else 1
+
+        referrals = _daftar_referral_pendaftaran(conn, no)
+        if len(referrals) >= jumlah_peserta:
+            raise HTTPException(
+                status_code=400,
+                detail="Semua slot peserta pada pendaftaran ini sudah menggunakan kode referral",
+            )
+
+        info_kode = cek_dan_kunci_referral(conn, data.kode, lock=True, kecuali_no=no)
+        kode_kanonik = info_kode["kode"]
+        if any(item["kode"].upper() == kode_kanonik.upper() for item in referrals):
+            raise HTTPException(
+                status_code=400,
+                detail="Kode referral ini sudah digunakan pada pendaftaran ini",
+            )
+
+        penanggung_jawab = reg["nim"] == pengguna["nim"]
+        nim_peserta: str | None = None
+        if not penanggung_jawab:
+            if any(item["nim_peserta"] == pengguna["nim"] for item in referrals):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Akun kamu sudah memasang 1 kode referral pada pendaftaran ini",
+                )
+            nim_peserta = pengguna["nim"]
+
+        try:
+            conn.execute(
+                """INSERT INTO pendaftaran_referral
+                   (no_pendaftaran, kode_referral, nim_peserta, diskon_persen)
+                   VALUES (%s, %s, %s, %s)""",
+                (no, kode_kanonik, nim_peserta, info_kode["diskon_persen"]),
+            )
+        except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn) as e:
+            raise HTTPException(
+                status_code=503,
+                detail="Skema kode referral belum diperbarui. Jalankan migrations/021_kode_referral_admin.sql.",
+            ) from e
+
+        if not reg["kode_referral"]:
+            conn.execute(
+                "UPDATE pendaftaran SET kode_referral = %s WHERE no_pendaftaran = %s",
+                (kode_kanonik, no),
+            )
+
+        referrals_terbaru = _daftar_referral_pendaftaran(conn, no)
+        harga_final_baru = reg["harga_final"]
+        if reg["status"] == "menunggu_pembayaran" and reg["harga_awal"] is not None:
+            harga_final_baru = _hitung_harga_final_per_peserta(
+                float(reg["harga_awal"]),
+                referrals_terbaru,
+                jumlah_peserta,
+            )
+            conn.execute(
+                "UPDATE pendaftaran SET harga_final = %s WHERE no_pendaftaran = %s",
+                (harga_final_baru, no),
+            )
+
+    return {
+        "no_pendaftaran": no,
+        "kode_referral": reg["kode_referral"] or kode_kanonik,
+        "kode_referrals": referrals_terbaru,
+        "jumlah_peserta": jumlah_peserta,
+        "harga_awal": reg["harga_awal"],
+        "harga_final": harga_final_baru,
+    }
 
 
 @router.post("/pendaftaran/{no}/batal")

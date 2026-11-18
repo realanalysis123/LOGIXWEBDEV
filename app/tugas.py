@@ -29,6 +29,6 @@ def buat_penjadwal() -> BackgroundScheduler:
     penjadwal = BackgroundScheduler()
     penjadwal.add_job(lepas_kedaluwarsa_job, "interval", minutes=1, id="lepas",
                       max_instances=1, coalesce=True)
-    penjadwal.add_job(kirim_email_job, "interval", minutes=2, id="email",
+    penjadwal.add_job(kirim_email_job, "interval", seconds=10, id="email",
                       max_instances=1, coalesce=True)
     return penjadwal

@@ -33,6 +33,12 @@ modul dari mata kuliah yang diajarkan serta ringkasan kelas lunas, termasuk
 peserta, mata kuliah, jadwal, penanggung jawab, dan pembayaran seperti detail
 email konfirmasi. Daftar kelas menampilkan semua kelas mendatang dan dapat
 difilter berdasarkan tanggal. Tutor dan admin tidak mendapat alur booking.
+Tutor dapat mengubah deskripsi, pencapaian, dan foto melalui menu **My profile**;
+nama dan program studi mengikuti data akun. Admin dapat membuka **Tutor
+profiles**, memilih tutor aktif atau memasukkan NIM untuk mengelola profil tutor.
+Pelanggan dapat melihat detail profil dari tombol **Lihat profil** pada setiap
+pilihan tutor. Fitur ini membutuhkan migrasi `migrations/019_profil_tutor.sql`
+pada backend.
 Admin memiliki **Manage calendar** untuk menutup tanggal agar tidak dapat dipilih
 pelanggan lewat kalender bulanan, membuka kembali tanggal, dan tetap mengakses
 **Payment review**. Tutor memiliki **My availability** untuk memilih tanggal di
@@ -57,10 +63,9 @@ menambahkan testimoni dari media sosial dengan
 nama yang ditentukan dan mengedit nama, isi, atau rating melalui **Review moderation**.
 Skema moderasi dan nama publik membutuhkan migrasi 013 dan 014.
 
-Tautan WhatsApp dan Instagram LOGIX tersedia sebagai tombol kontak mengambang di
-sudut kanan bawah dan akan menjadi ikon saja pada layar ponsel.
-
 ## Menjalankan lokal
+
+Tombol WhatsApp dan Instagram mengambang tersedia di bagian bawah halaman publik.
 
 1. Pasang Node.js versi 18 atau lebih baru.
 2. Dari folder `frontend`, pasang dependency dan jalankan Vite:

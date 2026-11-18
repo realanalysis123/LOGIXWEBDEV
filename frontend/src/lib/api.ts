@@ -1,5 +1,10 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "/api";
 
+export function apiMediaUrl(path: string): string {
+  const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
+  return new URL(path, apiOrigin).toString();
+}
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -51,7 +56,7 @@ async function responseError(response: Response): Promise<ApiError> {
     typeof body === "object" && body !== null && "detail" in body
       ? body.detail
       : null;
-  const detail = formatErrorDetail(rawDetail) || `Permintaan gagal (${response.status})`;
+  const detail = formatErrorDetail(rawDetail) || `Request failed (${response.status})`;
   return new ApiError(detail, response.status);
 }
 

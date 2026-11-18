@@ -7,3 +7,4 @@ bcrypt
 APScheduler
 python-dotenv
 python-multipart
+Pillow

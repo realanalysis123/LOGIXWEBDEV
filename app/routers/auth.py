@@ -22,6 +22,7 @@ class PendaftaranAkun(BaseModel):
     nim: str = Field(min_length=1, max_length=15)
     nama: str = Field(min_length=1, max_length=100)
     prodi: str = Field(min_length=1, max_length=100)
+    no_hp: str | None = Field(default=None, max_length=25)
     email: str = Field(
         min_length=5,
         max_length=100,
@@ -36,6 +37,7 @@ def daftar(data: PendaftaranAkun):
     email = data.email.strip().lower()
     nama = data.nama.strip()
     prodi = data.prodi.strip()
+    no_hp = data.no_hp.strip() if data.no_hp else None
     if not nim or not email or not nama or not prodi:
         raise HTTPException(status_code=422, detail="Data pendaftaran tidak boleh kosong")
 
@@ -52,9 +54,9 @@ def daftar(data: PendaftaranAkun):
                 raise HTTPException(status_code=409, detail="NIM atau email sudah terdaftar")
 
             conn.execute(
-                """INSERT INTO anggota (nim, nama, prodi, email, password_hash, is_admin)
-                   VALUES (%s, %s, %s, %s, %s, false)""",
-                (nim, nama, prodi, email, buat_hash(data.password)),
+                """INSERT INTO anggota (nim, nama, prodi, no_hp, email, password_hash, is_admin)
+                   VALUES (%s, %s, %s, %s, %s, %s, false)""",
+                (nim, nama, prodi, no_hp, email, buat_hash(data.password)),
             )
             conn.execute("INSERT INTO pelanggan (nim) VALUES (%s)", (nim,))
     except psycopg.errors.UniqueViolation:

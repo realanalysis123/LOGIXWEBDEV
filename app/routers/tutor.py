@@ -23,37 +23,47 @@ class LiburRentang(BaseModel):
     waktu_selesai: time
 
 
-def _slot_dalam_rentang(conn, nim: str, data: LiburRentang):
+def _pastikan_rentang_valid(data: LiburRentang):
     if data.waktu_selesai <= data.waktu_mulai:
         raise HTTPException(
             status_code=400,
             detail="Jam selesai harus setelah jam mulai pada tanggal yang sama",
         )
-    pola = conn.execute(
-        """SELECT hari_ke, waktu_mulai, waktu_selesai
-           FROM pola_jadwal_tutor
-           WHERE tutor_nim = %s AND hari_ke = %s
-           ORDER BY waktu_mulai""",
-        (nim, data.tanggal.isoweekday()),
-    ).fetchall()
-    pola_hari = [(row["waktu_mulai"], row["waktu_selesai"]) for row in pola]
-    jadwal_tersimpan = conn.execute(
-        """SELECT waktu_mulai, waktu_selesai
-           FROM ketersediaan_tutor
-           WHERE tutor_nim = %s AND tanggal = %s
-             AND status IN ('libur', 'ditahan', 'terpakai')""",
-        (nim, data.tanggal),
-    ).fetchall()
-    slot = slot_mulai_tersedia(
-        data.tanggal,
-        pola_hari,
-        [(row["waktu_mulai"], row["waktu_selesai"]) for row in jadwal_tersimpan],
+
+
+def _lock_tutor_date(conn, nim: str, tanggal: date):
+    conn.execute(
+        "SELECT pg_advisory_xact_lock(hashtext(%s), %s)",
+        (nim, (tanggal - date(2000, 1, 1)).days),
     )
-    return [
-        mulai
-        for mulai, selesai in slot
-        if mulai >= data.waktu_mulai and selesai <= data.waktu_selesai
-    ]
+
+
+def _simpan_blok_rentang(conn, nim: str, data: LiburRentang) -> int:
+    _lock_tutor_date(conn, nim, data.tanggal)
+    rentang_lama = conn.execute(
+        """SELECT waktu_mulai, waktu_selesai
+           FROM tutor_libur_rentang
+           WHERE tutor_nim = %s AND tanggal = %s
+             AND waktu_mulai <= %s AND waktu_selesai >= %s
+           FOR UPDATE""",
+        (nim, data.tanggal, data.waktu_selesai, data.waktu_mulai),
+    ).fetchall()
+    mulai_gabung = min([data.waktu_mulai, *(row["waktu_mulai"] for row in rentang_lama)])
+    selesai_gabung = max([data.waktu_selesai, *(row["waktu_selesai"] for row in rentang_lama)])
+    if rentang_lama:
+        conn.execute(
+            """DELETE FROM tutor_libur_rentang
+               WHERE tutor_nim = %s AND tanggal = %s
+                 AND waktu_mulai <= %s AND waktu_selesai >= %s""",
+            (nim, data.tanggal, data.waktu_selesai, data.waktu_mulai),
+        )
+    conn.execute(
+        """INSERT INTO tutor_libur_rentang
+               (tutor_nim, tanggal, waktu_mulai, waktu_selesai)
+           VALUES (%s, %s, %s, %s)""",
+        (nim, data.tanggal, mulai_gabung, selesai_gabung),
+    )
+    return 1
 
 
 @router.get("/kalender-saya")
@@ -83,6 +93,13 @@ def kalender_tutor(
                  AND status IN ('libur', 'ditahan', 'terpakai')""",
             (tutor["nim"], awal, akhir),
         ).fetchall()
+        blokir = conn.execute(
+            """SELECT tanggal, waktu_mulai, waktu_selesai
+               FROM tutor_libur_rentang
+               WHERE tutor_nim = %s AND tanggal BETWEEN %s AND %s
+               ORDER BY tanggal, waktu_mulai""",
+            (tutor["nim"], awal, akhir),
+        ).fetchall()
         tanggal_tutup = conn.execute(
             "SELECT tanggal FROM hari_libur WHERE tanggal BETWEEN %s AND %s",
             (awal, akhir),
@@ -96,25 +113,41 @@ def kalender_tutor(
     status_slot = {
         (row["tanggal"], row["waktu_mulai"]): row["status"] for row in tersimpan
     }
+    blokir_harian: dict[date, list[tuple[time, time]]] = {}
+    for row in blokir:
+        blokir_harian.setdefault(row["tanggal"], []).append(
+            (row["waktu_mulai"], row["waktu_selesai"])
+        )
     tanggal_global_tutup = {row["tanggal"] for row in tanggal_tutup}
     hasil = []
     for hari in (awal + timedelta(days=i) for i in range((akhir - awal).days + 1)):
         slot = slot_mulai_tersedia(hari, pola_harian.get(hari.isoweekday(), []), [])
+        rentang_libur_hari = blokir_harian.get(hari, [])
         daftar_jam = [
             {
                 "waktu_mulai": mulai,
                 "waktu_selesai": selesai,
-                "status": status_slot.get((hari, mulai), "tersedia"),
+                "status": status_slot.get(
+                    (hari, mulai),
+                    "libur"
+                    if any(mulai < akhir_blok and selesai > mulai_blok
+                           for mulai_blok, akhir_blok in rentang_libur_hari)
+                    else "tersedia",
+                ),
             }
             for mulai, selesai in slot
         ]
         hasil.append({
             "tanggal": hari,
             "hari_ditutup_admin": hari in tanggal_global_tutup,
-            "ditutup_seharian": (
-                any(j["status"] == "libur" for j in daftar_jam)
-                and all(j["status"] != "tersedia" for j in daftar_jam)
+            "ditutup_seharian": any(
+                mulai <= time.min and selesai >= time.max
+                for mulai, selesai in rentang_libur_hari
             ),
+            "rentang_libur": [
+                {"awal": mulai, "akhir": selesai}
+                for mulai, selesai in rentang_libur_hari
+            ],
             "jam": daftar_jam,
         })
     return hasil
@@ -122,63 +155,62 @@ def kalender_tutor(
 
 @router.post("/rentang")
 def tandai_libur_rentang(data: LiburRentang, tutor: dict = Depends(wajib_tutor)):
+    _pastikan_rentang_valid(data)
     with pool.connection() as conn:
-        conn.execute("SELECT lepas_kedaluwarsa()")
-        jam_diblokir = _slot_dalam_rentang(conn, tutor["nim"], data)
-        if not jam_diblokir:
-            raise HTTPException(
-                status_code=400,
-                detail="Tidak ada slot sesi yang sepenuhnya berada dalam rentang jam tersebut",
-            )
-        try:
-            for jam_mulai in jam_diblokir:
-                conn.execute(
-                    "SELECT tandai_libur(%s, %s, %s)",
-                    (tutor["nim"], data.tanggal, jam_mulai),
-                )
-        except psycopg.errors.RaiseException as e:
-            raise HTTPException(status_code=400, detail=e.diag.message_primary)
-    return {"tanggal": data.tanggal, "jam_diblokir": len(jam_diblokir)}
+        jumlah_blok = _simpan_blok_rentang(conn, tutor["nim"], data)
+    return {"tanggal": data.tanggal, "jam_diblokir": jumlah_blok}
 
 
 @router.delete("/rentang")
 def buka_libur_rentang(data: LiburRentang, tutor: dict = Depends(wajib_tutor)):
-    if data.waktu_selesai <= data.waktu_mulai:
-        raise HTTPException(
-            status_code=400,
-            detail="Jam selesai harus setelah jam mulai pada tanggal yang sama",
-        )
+    _pastikan_rentang_valid(data)
     with pool.connection() as conn:
-        jam_diblokir = conn.execute(
-            """SELECT waktu_mulai
-               FROM ketersediaan_tutor
-               WHERE tutor_nim = %s AND tanggal = %s AND status = 'libur'
-                 AND waktu_mulai >= %s
-                 AND waktu_selesai <= %s
-               ORDER BY waktu_mulai""",
-            (tutor["nim"], data.tanggal, data.waktu_mulai, data.waktu_selesai),
+        _lock_tutor_date(conn, tutor["nim"], data.tanggal)
+        rentang_lama = conn.execute(
+            """SELECT waktu_mulai, waktu_selesai
+               FROM tutor_libur_rentang
+               WHERE tutor_nim = %s AND tanggal = %s
+                 AND waktu_mulai < %s AND waktu_selesai > %s
+               FOR UPDATE""",
+            (tutor["nim"], data.tanggal, data.waktu_selesai, data.waktu_mulai),
         ).fetchall()
-        if not jam_diblokir:
+        if not rentang_lama:
             raise HTTPException(
                 status_code=404,
-                detail="Tidak ada jam libur dalam rentang yang dipilih",
+                detail="No blocked time overlaps the selected range",
             )
-        for row in jam_diblokir:
+        for rentang in rentang_lama:
             conn.execute(
-                "SELECT hapus_libur(%s, %s, %s)",
-                (tutor["nim"], data.tanggal, row["waktu_mulai"]),
+                """DELETE FROM tutor_libur_rentang
+                   WHERE tutor_nim = %s AND tanggal = %s
+                     AND waktu_mulai = %s AND waktu_selesai = %s""",
+                (tutor["nim"], data.tanggal, rentang["waktu_mulai"], rentang["waktu_selesai"]),
             )
-    return {"tanggal": data.tanggal, "jam_dibuka": len(jam_diblokir)}
+            if rentang["waktu_mulai"] < data.waktu_mulai:
+                conn.execute(
+                    """INSERT INTO tutor_libur_rentang
+                           (tutor_nim, tanggal, waktu_mulai, waktu_selesai)
+                       VALUES (%s, %s, %s, %s)""",
+                    (tutor["nim"], data.tanggal, rentang["waktu_mulai"], data.waktu_mulai),
+                )
+            if rentang["waktu_selesai"] > data.waktu_selesai:
+                conn.execute(
+                    """INSERT INTO tutor_libur_rentang
+                           (tutor_nim, tanggal, waktu_mulai, waktu_selesai)
+                       VALUES (%s, %s, %s, %s)""",
+                    (tutor["nim"], data.tanggal, data.waktu_selesai, rentang["waktu_selesai"]),
+                )
+    return {"tanggal": data.tanggal, "jam_dibuka": len(rentang_lama)}
 
 
 @kelas_router.get("/kelas")
 def daftar_kelas_tutor(
-    tanggal: date | None = None,
     tutor: dict = Depends(wajib_tutor),
 ):
     with pool.connection() as conn:
         rows = conn.execute(
-            """SELECT p.no_pendaftaran, p.status, p.harga_final, p.jenis_kelas,
+            """SELECT p.no_pendaftaran, p.status, p.harga_final,
+                      COALESCE(tutor_paket.jenis_kelas, p.jenis_kelas) AS jenis_kelas,
                       COALESCE(tutor_paket.mode, ps.mode) AS mode,
                       COALESCE(tutor_paket.jumlah_sesi, ps.jumlah_sesi) AS jumlah_sesi,
                       tp.nama_tipe,
@@ -202,28 +234,16 @@ def daftar_kelas_tutor(
                LEFT JOIN anggota a ON a.nim = pp.nim
                LEFT JOIN LATERAL (
                    SELECT string_agg(DISTINCT mk.nama_mk, ', ' ORDER BY mk.nama_mk) AS materi
-                   FROM pendaftaran_matkul pm
-                   JOIN mata_kuliah mk ON mk.kode_mk = pm.kode_mk
-                   WHERE pm.no_pendaftaran = p.no_pendaftaran
-                     AND (
-                       pm.kode_mk IN (
-                         SELECT pmp.kode_mk
-                         FROM pendaftaran_matkul_paket pmp
-                         WHERE pmp.no_pendaftaran = p.no_pendaftaran
-                           AND pmp.tutor_nim = %(nim)s
-                       )
-                       OR (
-                         NOT EXISTS (
-                           SELECT 1 FROM pendaftaran_matkul_paket pmp
-                           WHERE pmp.no_pendaftaran = p.no_pendaftaran
-                         )
-                         AND p.tutor_nim = %(nim)s
-                       )
-                     )
+                   FROM pendaftaran_matkul_paket pmp
+                   JOIN mata_kuliah mk ON mk.kode_mk = pmp.kode_mk
+                   WHERE pmp.no_pendaftaran = p.no_pendaftaran
+                     AND pmp.tutor_nim = %(nim)s
                ) mk ON true
                LEFT JOIN LATERAL (
                    SELECT string_agg(DISTINCT ps_mk.mode, ', ' ORDER BY ps_mk.mode) AS mode,
-                          SUM(ps_mk.jumlah_sesi)::integer AS jumlah_sesi
+                          SUM(ps_mk.jumlah_sesi)::integer AS jumlah_sesi,
+                          string_agg(DISTINCT pmp.jenis_kelas, ', ' ORDER BY pmp.jenis_kelas)
+                              FILTER (WHERE pmp.jenis_kelas IS NOT NULL) AS jenis_kelas
                    FROM pendaftaran_matkul_paket pmp
                    JOIN paket_sesi ps_mk ON ps_mk.paket_sesi_id = pmp.paket_sesi_id
                    WHERE pmp.no_pendaftaran = p.no_pendaftaran
@@ -231,15 +251,8 @@ def daftar_kelas_tutor(
                ) tutor_paket ON true
                WHERE p.status IN ('lunas', 'selesai')
                  AND k.tanggal >= CURRENT_DATE
-                 AND (%(tanggal)s::date IS NULL OR EXISTS (
-                     SELECT 1 FROM ketersediaan_tutor pilihan
-                     WHERE pilihan.no_pendaftaran = p.no_pendaftaran
-                       AND pilihan.tutor_nim = %(nim)s
-                       AND pilihan.status = 'terpakai'
-                       AND pilihan.tanggal = %(tanggal)s
-                 ))
                ORDER BY k.tanggal, k.waktu_mulai, p.no_pendaftaran, a.nama""",
-            {"nim": tutor["nim"], "tanggal": tanggal},
+            {"nim": tutor["nim"]},
         ).fetchall()
 
     kelas: dict[int, dict] = {}
@@ -297,6 +310,15 @@ def _ringkas(conn, nim: str, tanggal: date, jam: time | None) -> dict:
 
 @router.post("")
 def tandai_libur(data: Libur, tutor: dict = Depends(wajib_tutor)):
+    if data.jam_mulai is None:
+        data_rentang = LiburRentang(
+            tanggal=data.tanggal,
+            waktu_mulai=time.min,
+            waktu_selesai=time.max,
+        )
+        with pool.connection() as conn:
+            _simpan_blok_rentang(conn, tutor["nim"], data_rentang)
+        return {"ditandai_baru": 1, "total_libur": 1, "sudah_dipesan": 0}
     with pool.connection() as conn:
         try:
             baru = conn.execute(
@@ -315,9 +337,16 @@ def tandai_libur(data: Libur, tutor: dict = Depends(wajib_tutor)):
 @router.delete("")
 def hapus_libur(tanggal: date, jam_mulai: time | None = None, tutor: dict = Depends(wajib_tutor)):
     with pool.connection() as conn:
+        _lock_tutor_date(conn, tutor["nim"], tanggal)
         n = conn.execute(
             "SELECT hapus_libur(%s, %s, %s) AS n", (tutor["nim"], tanggal, jam_mulai)
         ).fetchone()["n"]
+        if jam_mulai is None:
+            rentang = conn.execute(
+                "DELETE FROM tutor_libur_rentang WHERE tutor_nim = %s AND tanggal = %s",
+                (tutor["nim"], tanggal),
+            )
+            n += rentang.rowcount
     return {"dibuka_kembali": n}
 
 
@@ -325,10 +354,22 @@ def hapus_libur(tanggal: date, jam_mulai: time | None = None, tutor: dict = Depe
 def daftar_libur(tutor: dict = Depends(wajib_tutor)):
     with pool.connection() as conn:
         return conn.execute(
-            """SELECT tanggal, count(*) AS jumlah_jam,
-                      array_agg(to_char(waktu_mulai, 'HH24:MI') ORDER BY waktu_mulai) AS jam
-               FROM ketersediaan_tutor
-               WHERE tutor_nim = %s AND status = 'libur' AND tanggal >= CURRENT_DATE
+            """WITH blokir AS (
+                   SELECT tanggal, waktu_mulai, waktu_selesai
+                   FROM tutor_libur_rentang
+                   WHERE tutor_nim = %s AND tanggal >= CURRENT_DATE
+                   UNION ALL
+                   SELECT tanggal, waktu_mulai, waktu_selesai
+                   FROM ketersediaan_tutor
+                   WHERE tutor_nim = %s AND status = 'libur' AND tanggal >= CURRENT_DATE
+               )
+               SELECT tanggal, count(*) AS jumlah_jam,
+                      array_agg(
+                          to_char(waktu_mulai, 'HH24:MI') || '-' ||
+                          to_char(waktu_selesai, 'HH24:MI')
+                          ORDER BY waktu_mulai
+                      ) AS jam
+               FROM blokir
                GROUP BY tanggal ORDER BY tanggal""",
-            (tutor["nim"],),
+            (tutor["nim"], tutor["nim"]),
         ).fetchall()

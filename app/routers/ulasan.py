@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.auth import pengguna_saat_ini, wajib_admin
@@ -54,7 +54,8 @@ class TestimoniAdmin(BaseModel):
 
 
 @router.get("/ulasan")
-def ulasan_publik():
+def ulasan_publik(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     with pool.connection() as conn:
         return conn.execute(
             """SELECT u.ulasan_id,

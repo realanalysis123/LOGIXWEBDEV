@@ -1,0 +1,2 @@
+ALTER TABLE public.anggota
+ADD COLUMN IF NOT EXISTS no_hp VARCHAR(25);
