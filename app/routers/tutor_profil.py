@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.auth import wajib_admin, wajib_tutor
 from app.db import pool
+from app.storage import delete_storage_file, save_storage_file
 
 router = APIRouter(prefix="/tutor", tags=["tutor"])
 admin_router = APIRouter(
@@ -137,9 +138,7 @@ def _foto_url(foto_path: str | None) -> str | None:
 def _hapus_file_foto(foto_path: str | None) -> None:
     name = _filename(foto_path)
     if name:
-        lokasi = PHOTO_FOLDER / name
-        if lokasi.is_file():
-            lokasi.unlink()
+        delete_storage_file(PHOTO_FOLDER, name, remote_key=f"tutor-photos/{name}")
 
 
 def _profil(conn, nim: str) -> dict:
@@ -195,9 +194,13 @@ def _simpan_profil(nim: str, data: ProfilTutorUpdate) -> dict:
 def _simpan_foto(nim: str, contents: bytes) -> dict:
     webp = _validate_photo(contents)
     filename = f"{uuid4().hex}.webp"
-    lokasi_baru = PHOTO_FOLDER / filename
-    PHOTO_FOLDER.mkdir(parents=True, exist_ok=True)
-    lokasi_baru.write_bytes(webp)
+    save_storage_file(
+        PHOTO_FOLDER,
+        filename,
+        webp,
+        content_type="image/webp",
+        remote_key=f"tutor-photos/{filename}",
+    )
 
     berhasil_disimpan = False
     foto_lama = None
@@ -218,8 +221,8 @@ def _simpan_foto(nim: str, contents: bytes) -> dict:
             foto_lama = current["foto_path"]
         berhasil_disimpan = True
     finally:
-        if not berhasil_disimpan and lokasi_baru.is_file():
-            lokasi_baru.unlink()
+        if not berhasil_disimpan:
+            delete_storage_file(PHOTO_FOLDER, filename, remote_key=f"tutor-photos/{filename}")
 
     if foto_lama != filename:
         _hapus_file_foto(foto_lama)

@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from app.auth import pengguna_saat_ini
 from app.db import pool
+from app.storage import save_storage_file
 
 router = APIRouter(tags=["pembayaran"])
 
@@ -73,9 +74,7 @@ def unggah_bukti(
                    WHERE no_pendaftaran = %s""",
                 (no,),
             )
-        tujuan = FOLDER / alamat
-        tujuan.parent.mkdir(parents=True, exist_ok=True)
-        tujuan.write_bytes(isi)
+        save_storage_file(FOLDER, alamat, isi)
         batas = conn.execute(
             "SELECT batas_bayar FROM pendaftaran WHERE no_pendaftaran = %s", (no,)
         ).fetchone()["batas_bayar"]

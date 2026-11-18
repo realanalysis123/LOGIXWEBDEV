@@ -1,12 +1,12 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from app.routers.tutor import kelas_router as router_kelas_tutor
 from app.routers.tutor import router as router_tutor
-from app.routers.tutor_profil import PHOTO_FOLDER, admin_router as router_admin_tutor_profil
+from app.routers.tutor_profil import PHOTO_FILENAME, PHOTO_FOLDER, admin_router as router_admin_tutor_profil
 from app.routers.tutor_profil import router as router_tutor_profil
+from app.storage import read_storage_file
 from app.db import pool, settings
 from app.tugas import buat_penjadwal
 from app.routers.auth import router as router_auth
@@ -48,11 +48,23 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-app.mount(
-    "/media/tutor-photos",
-    StaticFiles(directory=PHOTO_FOLDER, check_dir=False),
-    name="tutor-photos",
-)
+@app.get("/media/tutor-photos/{filename}")
+def media_tutor_photo(filename: str):
+    if not PHOTO_FILENAME.fullmatch(filename):
+        raise HTTPException(status_code=404, detail="Foto tidak ditemukan")
+    hasil = read_storage_file(
+        PHOTO_FOLDER,
+        filename,
+        remote_key=f"tutor-photos/{filename}",
+    )
+    if not hasil:
+        raise HTTPException(status_code=404, detail="Foto tidak ditemukan")
+    isi, media_type = hasil
+    return Response(
+        content=isi,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 app.include_router(router_auth)
 app.include_router(router_katalog)

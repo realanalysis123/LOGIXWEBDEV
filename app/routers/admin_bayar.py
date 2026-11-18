@@ -1,16 +1,13 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
-
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import AnyHttpUrl, BaseModel, Field, field_validator
 
 from app.auth import wajib_admin
 from app.db import pool
 from app.routers.bukti import FOLDER
+from app.storage import read_storage_file
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(wajib_admin)])
 
@@ -39,10 +36,11 @@ def lihat_bukti(bukti_id: int):
         ).fetchone()
     if not b:
         raise HTTPException(status_code=404, detail="Bukti tidak ditemukan")
-    lokasi = FOLDER / b["file_path"]
-    if not lokasi.is_file():
+    hasil = read_storage_file(FOLDER, b["file_path"])
+    if not hasil:
         raise HTTPException(status_code=404, detail="File bukti tidak ada di server")
-    return FileResponse(lokasi)
+    isi, media_type = hasil
+    return Response(content=isi, media_type=media_type)
 
 class Terima(BaseModel):
     metode: str = Field(default="transfer", min_length=1, max_length=30)

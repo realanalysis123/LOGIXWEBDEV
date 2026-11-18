@@ -1,9 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.auth import pengguna_saat_ini
 from app.db import pool
 from app.routers.bukti import FOLDER
+from app.storage import read_storage_file
 
 router = APIRouter(tags=["modul"])
 
@@ -126,7 +126,13 @@ def unduh_modul(modul_id: str, pengguna: dict = Depends(pengguna_saat_ini)):
         ).fetchone()
     if not m:
         raise HTTPException(status_code=404, detail="Modul tidak ditemukan atau belum bisa Anda akses")
-    lokasi = (FOLDER / m["file_path"]).resolve()
-    if FOLDER.resolve() not in lokasi.parents or not lokasi.is_file():
+    hasil = read_storage_file(FOLDER, m["file_path"])
+    if not hasil:
         raise HTTPException(status_code=404, detail="File modul belum tersedia, hubungi admin")
-    return FileResponse(lokasi, filename=f"{modul_id}.{m['format']}")
+    isi, media_type = hasil
+    filename = f"{modul_id}.{m['format']}"
+    return Response(
+        content=isi,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
