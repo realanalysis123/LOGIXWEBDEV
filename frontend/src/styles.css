@@ -14116,5 +14116,31 @@ body {
   fill: rgba(241, 239, 231, 0.88) !important;
 }
 
+.customer-cancel-button,
+.page-shell-dashboard .customer-cancel-button {
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1.5px solid #B91C1C !important;
+  background: #DC2626 !important;
+  color: #FFFFFF !important;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+
+.customer-cancel-button:hover:not(:disabled),
+.page-shell-dashboard .customer-cancel-button:hover:not(:disabled) {
+  background: #B91C1C !important;
+}
+
+.customer-cancel-button:disabled,
+.page-shell-dashboard .customer-cancel-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+
 
 
