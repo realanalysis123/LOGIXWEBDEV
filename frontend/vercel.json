@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://ver-showcase-dominant-geometry.trycloudflare.com/:path*"
+      "destination": "https://detection-university-sale-interior.trycloudflare.com/:path*"
     },
     {
       "source": "/media/:path*",
-      "destination": "https://ver-showcase-dominant-geometry.trycloudflare.com/media/:path*"
+      "destination": "https://detection-university-sale-interior.trycloudflare.com/media/:path*"
     }
   ]
 }
