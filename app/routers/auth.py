@@ -7,7 +7,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel, Field
 import psycopg
 
-from app.auth import auth_settings, buat_hash, buat_token, cek_password, pengguna_saat_ini
+from app.auth import ambil_pengguna, auth_settings, buat_hash, buat_token, cek_password, pengguna_saat_ini
 from app.db import pool
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -79,6 +79,130 @@ def login(form: OAuth2PasswordRequestForm = Depends()):
 @router.get("/saya")
 def saya(pengguna: dict = Depends(pengguna_saat_ini)):
     return pengguna
+
+
+class UbahProfil(BaseModel):
+    nim: str = Field(min_length=1, max_length=15)
+    nama: str = Field(min_length=1, max_length=100)
+    prodi: str = Field(min_length=1, max_length=100)
+    no_hp: str | None = Field(default=None, max_length=25)
+    email: str = Field(
+        min_length=5,
+        max_length=100,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+    )
+
+
+@router.patch("/saya")
+def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_ini)):
+    nim_lama = pengguna["nim"]
+    nim_baru = data.nim.strip()
+    nama = data.nama.strip()
+    prodi = data.prodi.strip()
+    email = data.email.strip().lower()
+    no_hp = data.no_hp.strip() if data.no_hp and data.no_hp.strip() else None
+
+    if not nim_baru or not nama or not prodi or not email:
+        raise HTTPException(status_code=422, detail="Nama, NIM, Prodi, dan Email wajib diisi")
+
+    try:
+        with pool.connection() as conn:
+            akun_lama = conn.execute(
+                "SELECT nim, email, password_hash, is_admin FROM anggota WHERE nim = %s FOR UPDATE",
+                (nim_lama,),
+            ).fetchone()
+            if not akun_lama:
+                raise HTTPException(status_code=404, detail="Akun tidak ditemukan")
+
+            email_dipakai = conn.execute(
+                "SELECT 1 FROM anggota WHERE lower(email) = %s AND nim <> %s LIMIT 1",
+                (email, nim_lama),
+            ).fetchone()
+            if email_dipakai:
+                raise HTTPException(status_code=409, detail="Email sudah digunakan akun lain")
+
+            if nim_baru != nim_lama:
+                if pengguna.get("is_tutor"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="NIM akun tutor tidak dapat diubah",
+                    )
+                nim_dipakai = conn.execute(
+                    "SELECT 1 FROM anggota WHERE nim = %s LIMIT 1",
+                    (nim_baru,),
+                ).fetchone()
+                if nim_dipakai:
+                    raise HTTPException(status_code=409, detail="NIM sudah digunakan akun lain")
+
+                pelanggan_lama = conn.execute(
+                    "SELECT alamat FROM pelanggan WHERE nim = %s",
+                    (nim_lama,),
+                ).fetchone()
+
+                temp_email = f"__moving_{secrets.token_hex(6)}@temp.local"
+                conn.execute(
+                    "UPDATE anggota SET email = %s WHERE nim = %s",
+                    (temp_email, nim_lama),
+                )
+                conn.execute(
+                    """INSERT INTO anggota (nim, nama, prodi, no_hp, email, password_hash, is_admin)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+                    (
+                        nim_baru,
+                        nama,
+                        prodi,
+                        no_hp,
+                        email,
+                        akun_lama["password_hash"],
+                        akun_lama["is_admin"],
+                    ),
+                )
+                if pelanggan_lama is not None:
+                    conn.execute(
+                        "INSERT INTO pelanggan (nim, alamat) VALUES (%s, %s)",
+                        (nim_baru, pelanggan_lama["alamat"]),
+                    )
+
+                for sql in (
+                    "UPDATE pendaftaran SET nim = %s WHERE nim = %s",
+                    "UPDATE peserta_pendaftaran SET nim = %s WHERE nim = %s",
+                    "UPDATE absensi SET nim = %s WHERE nim = %s",
+                    "UPDATE ulasan SET nim = %s WHERE nim = %s",
+                    "UPDATE ulasan SET diperiksa_oleh = %s WHERE diperiksa_oleh = %s",
+                    "UPDATE kode_reset_password SET nim = %s WHERE nim = %s",
+                    "UPDATE bukti_pembayaran SET diperiksa_oleh = %s WHERE diperiksa_oleh = %s",
+                    "UPDATE hari_libur SET ditandai_oleh = %s WHERE ditandai_oleh = %s",
+                    "UPDATE kode_referral SET dibuat_oleh = %s WHERE dibuat_oleh = %s",
+                ):
+                    conn.execute(sql, (nim_baru, nim_lama))
+
+                conn.execute("SAVEPOINT sp_referral_nim")
+                try:
+                    conn.execute(
+                        "UPDATE pendaftaran_referral SET nim_peserta = %s WHERE nim_peserta = %s",
+                        (nim_baru, nim_lama),
+                    )
+                except psycopg.Error:
+                    conn.execute("ROLLBACK TO SAVEPOINT sp_referral_nim")
+
+                if pelanggan_lama is not None:
+                    conn.execute("DELETE FROM pelanggan WHERE nim = %s", (nim_lama,))
+                conn.execute("DELETE FROM anggota WHERE nim = %s", (nim_lama,))
+            else:
+                conn.execute(
+                    """UPDATE anggota
+                       SET nama = %s, prodi = %s, no_hp = %s, email = %s
+                       WHERE nim = %s""",
+                    (nama, prodi, no_hp, email, nim_lama),
+                )
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=409, detail="NIM atau email sudah terdaftar")
+
+    profil_baru = ambil_pengguna(nim_baru)
+    return {
+        **(profil_baru or {}),
+        "access_token": buat_token(nim_baru),
+    }
 
 class GantiPassword(BaseModel):
     password_lama: str

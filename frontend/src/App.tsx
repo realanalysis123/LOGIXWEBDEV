@@ -715,6 +715,17 @@ function App() {
   const [adminReviewNotes, setAdminReviewNotes] = useState<Record<number, string>>({});
   const [adminReviewEdits, setAdminReviewEdits] = useState<Record<number, AdminReviewEdit>>({});
   const [adminReviewCreateBusy, setAdminReviewCreateBusy] = useState(false);
+  const [profileDialogOpen, setProfileDialogOpen] = useState(false);
+  const [profileForm, setProfileForm] = useState({
+    nama: "",
+    nim: "",
+    prodi: "",
+    email: "",
+    no_hp: "",
+  });
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState("");
+  const [profileNotice, setProfileNotice] = useState("");
   const [calendarClosures, setCalendarClosures] = useState<CalendarClosure[]>([]);
   const [calendarClosuresLoading, setCalendarClosuresLoading] = useState(false);
   const [calendarClosuresError, setCalendarClosuresError] = useState("");
@@ -2737,6 +2748,116 @@ function App() {
     }
   }
 
+  async function deleteAdminReview(ulasanId: number) {
+    if (!window.confirm("Delete this review permanently?")) return;
+    const token = sessionStorage.getItem("logix_access_token");
+    if (!token) {
+      setAdminReviewActionError("Your session has expired. Please sign in again.");
+      return;
+    }
+
+    setAdminReviewActionId(ulasanId);
+    setAdminReviewActionError("");
+    setAdminReviewNotice("");
+    try {
+      await apiRequest<{ ulasan_id: number; dihapus: boolean }>(
+        `/admin/ulasan/${ulasanId}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: "Bearer " + token },
+        },
+      );
+      setAdminReviews((current) => current.filter((item) => item.ulasan_id !== ulasanId));
+      setPublicReviews((current) => {
+        const next = current.filter((item) => item.ulasan_id !== ulasanId);
+        cachePublicReviews(next);
+        return next;
+      });
+      setAdminReviewEdits((current) => {
+        const next = { ...current };
+        delete next[ulasanId];
+        return next;
+      });
+      setAdminReviewNotes((current) => {
+        const next = { ...current };
+        delete next[ulasanId];
+        return next;
+      });
+      setAdminReviewNotice("Review deleted permanently.");
+    } catch (requestError) {
+      setAdminReviewActionError(
+        requestError instanceof Error ? requestError.message : "Unable to delete this review.",
+      );
+    } finally {
+      setAdminReviewActionId(null);
+    }
+  }
+
+  function openProfileDialog() {
+    if (!user) return;
+    setProfileForm({
+      nama: user.nama ?? "",
+      nim: user.nim ?? "",
+      prodi: user.prodi ?? "",
+      email: user.email ?? "",
+      no_hp: user.no_hp ?? "",
+    });
+    setProfileError("");
+    setProfileNotice("");
+    setProfileDialogOpen(true);
+  }
+
+  async function submitProfileUpdate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token = sessionStorage.getItem("logix_access_token");
+    if (!token) {
+      setProfileError("Your session has expired. Please sign in again.");
+      return;
+    }
+    setProfileSaving(true);
+    setProfileError("");
+    setProfileNotice("");
+    try {
+      const result = await apiRequest<User & { access_token?: string }>("/auth/saya", {
+        method: "PATCH",
+        headers: { Authorization: "Bearer " + token },
+        body: JSON.stringify({
+          nama: profileForm.nama.trim(),
+          nim: profileForm.nim.trim(),
+          prodi: profileForm.prodi.trim(),
+          email: profileForm.email.trim(),
+          no_hp: profileForm.no_hp.trim() || null,
+        }),
+      });
+      if (result.access_token) {
+        sessionStorage.setItem("logix_access_token", result.access_token);
+      }
+      setUser({
+        nim: result.nim,
+        nama: result.nama,
+        prodi: result.prodi,
+        no_hp: result.no_hp,
+        email: result.email,
+        is_admin: result.is_admin,
+        is_tutor: result.is_tutor,
+      });
+      setProfileForm({
+        nama: result.nama ?? "",
+        nim: result.nim ?? "",
+        prodi: result.prodi ?? "",
+        email: result.email ?? "",
+        no_hp: result.no_hp ?? "",
+      });
+      setProfileNotice("Profil berhasil diperbarui.");
+    } catch (requestError) {
+      setProfileError(
+        requestError instanceof Error ? requestError.message : "Gagal memperbarui profil.",
+      );
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
   async function downloadModule(module: Module) {
     const token = sessionStorage.getItem("logix_access_token");
     if (!token) return;
@@ -3019,6 +3140,7 @@ function App() {
           logoReplay={logoReplay}
           logoXSpin={logoXSpin}
           onReplayLogo={replayLogo}
+          onOpenProfile={openProfileDialog}
           footer={(
             <footer className="page-footer">
               <span>© LOGIX Education</span>
@@ -5389,6 +5511,14 @@ function App() {
                             >
                               Reject review
                             </button>
+                            <button
+                              className="customer-cancel-button"
+                              type="button"
+                              disabled={adminReviewActionId !== null}
+                              onClick={() => void deleteAdminReview(review.ulasan_id)}
+                            >
+                              Delete review
+                            </button>
                           </div>
                         </article>
                       ))}
@@ -6189,6 +6319,112 @@ function App() {
             isAdmin={Boolean(user?.is_admin)}
             onClose={() => setSelectedTutorProfile(null)}
           />
+        )}
+        {profileDialogOpen && user && (
+          <div
+            className="tutor-profile-backdrop"
+            role="presentation"
+            onClick={() => setProfileDialogOpen(false)}
+          >
+            <section
+              className="tutor-profile-dialog customer-profile-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="customer-profile-dialog-title"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="customer-profile-dialog-head">
+                <div>
+                  <span className="section-kicker">ACCOUNT SETTINGS</span>
+                  <h2 id="customer-profile-dialog-title">Edit Profile</h2>
+                </div>
+                <button
+                  type="button"
+                  className="tutor-profile-close"
+                  aria-label="Close profile dialog"
+                  onClick={() => setProfileDialogOpen(false)}
+                >
+                  ×
+                </button>
+              </div>
+              <form className="customer-profile-form" onSubmit={(event) => void submitProfileUpdate(event)}>
+                <label>
+                  Nama Lengkap
+                  <input
+                    type="text"
+                    required
+                    minLength={1}
+                    maxLength={100}
+                    value={profileForm.nama}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, nama: event.target.value }))}
+                  />
+                </label>
+                <label>
+                  NIM
+                  <input
+                    type="text"
+                    required
+                    minLength={1}
+                    maxLength={15}
+                    disabled={user.is_tutor}
+                    value={profileForm.nim}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, nim: event.target.value }))}
+                  />
+                </label>
+                <label>
+                  Program Studi (Prodi)
+                  <input
+                    type="text"
+                    required
+                    minLength={1}
+                    maxLength={100}
+                    value={profileForm.prodi}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, prodi: event.target.value }))}
+                  />
+                </label>
+                <label>
+                  Email
+                  <input
+                    type="email"
+                    required
+                    minLength={5}
+                    maxLength={100}
+                    value={profileForm.email}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, email: event.target.value }))}
+                  />
+                </label>
+                <label>
+                  Nomor HP / WhatsApp
+                  <input
+                    type="tel"
+                    maxLength={25}
+                    placeholder="08xxxxxxxxxx"
+                    value={profileForm.no_hp}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, no_hp: event.target.value }))}
+                  />
+                </label>
+                {profileNotice && <p className="form-message success" role="status">{profileNotice}</p>}
+                {profileError && <p className="form-message error" role="alert">{profileError}</p>}
+                <div className="customer-profile-actions">
+                  <button
+                    type="button"
+                    className="button-secondary"
+                    onClick={() => setProfileDialogOpen(false)}
+                    disabled={profileSaving}
+                  >
+                    Tutup
+                  </button>
+                  <button
+                    type="submit"
+                    className="button-primary"
+                    disabled={profileSaving}
+                  >
+                    {profileSaving ? "Menyimpan..." : "Simpan Perubahan"}
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
         )}
         </AppShell>
       ) : !showAuthCard ? (

@@ -180,3 +180,19 @@ def moderasi_ulasan(
         if not updated:
             raise HTTPException(status_code=404, detail="Ulasan tidak ditemukan")
     return updated
+
+
+@router.delete("/admin/ulasan/{ulasan_id}")
+def hapus_ulasan_admin(
+    ulasan_id: int,
+    admin: dict = Depends(wajib_admin),
+):
+    with pool.connection() as conn:
+        deleted = conn.execute(
+            "DELETE FROM ulasan WHERE ulasan_id = %s RETURNING ulasan_id",
+            (ulasan_id,),
+        ).fetchone()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Ulasan tidak ditemukan")
+    return {"ulasan_id": deleted["ulasan_id"], "dihapus": True}
+

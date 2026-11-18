@@ -45,6 +45,7 @@ type AppShellProps = {
   logoReplay: number;
   logoXSpin: number;
   onReplayLogo: (event: MouseEvent<HTMLButtonElement>) => void;
+  onOpenProfile?: () => void;
 };
 
 type BrandLogoProps = {
@@ -52,6 +53,7 @@ type BrandLogoProps = {
   logoReplay: number;
   logoXSpin: number;
   onReplayLogo: (event: MouseEvent<HTMLButtonElement>) => void;
+  onOpenProfile?: () => void;
 };
 
 export function BrandLogo({
@@ -118,6 +120,7 @@ export default function AppShell({
   logoReplay,
   logoXSpin,
   onReplayLogo,
+  onOpenProfile,
 }: AppShellProps) {
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
   const [isMobile, setIsMobile] = useState(false);
@@ -262,7 +265,16 @@ export default function AppShell({
           </nav>
 
           <div className="sidebar-bottom">
-            <section className="sidebar-profile" aria-label="Your account">
+            <button
+              type="button"
+              className="sidebar-profile sidebar-profile-button"
+              aria-label="Edit profile"
+              title="Click to edit profile"
+              onClick={() => {
+                onOpenProfile?.();
+                if (window.matchMedia("(max-width: 767px)").matches) setIsDrawerOpen(false);
+              }}
+            >
               <span className="sidebar-avatar" aria-hidden="true">
                 {getUserInitials(user.nama)}
               </span>
@@ -274,7 +286,7 @@ export default function AppShell({
                   ))}
                 </div>
               </div>
-            </section>
+            </button>
             <button
               className="sidebar-sign-out"
               type="button"
