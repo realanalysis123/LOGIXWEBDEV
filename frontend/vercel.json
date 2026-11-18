@@ -2,11 +2,11 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://speaker-workers-convention-leonard.trycloudflare.com/:path*"
+      "destination": "https://terrace-feb-primarily-contamination.trycloudflare.com/:path*"
     },
     {
       "source": "/media/:path*",
-      "destination": "https://speaker-workers-convention-leonard.trycloudflare.com/media/:path*"
+      "destination": "https://terrace-feb-primarily-contamination.trycloudflare.com/media/:path*"
     }
   ]
 }
