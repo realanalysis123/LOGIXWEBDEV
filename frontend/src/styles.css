@@ -14151,6 +14151,56 @@ body {
   cursor: not-allowed;
 }
 
+.page-shell-dashboard .dashboard-public-testimonials .public-testimonial {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+}
+
+.page-shell-dashboard .dashboard-public-testimonials .public-testimonial blockquote {
+  flex: 1 1 auto;
+}
+
+.public-testimonial-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid rgba(10, 16, 72, 0.08);
+}
+
+.public-testimonial-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid #B91C1C;
+  background: #DC2626;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.public-testimonial-delete-btn:hover:not(:disabled) {
+  background: #B91C1C;
+}
+
+.public-testimonial-delete-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+
 
 
 

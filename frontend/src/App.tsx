@@ -6390,20 +6390,22 @@ function App() {
                         </span>
                         <ReviewStars rating={review.star_rating} />
                         <blockquote>{review.ulasan}</blockquote>
-                        <time
-                          className="public-testimonial-date"
-                          dateTime={review.tanggal_ulasan}
-                        >
-                          {formatDateTime(review.tanggal_ulasan)}
-                        </time>
-                        <button
-                          className="customer-cancel-button"
-                          type="button"
-                          disabled={adminReviewActionId !== null}
-                          onClick={() => void deleteAdminReview(review.ulasan_id)}
-                        >
-                          {adminReviewActionId === review.ulasan_id ? "Deleting..." : "Delete review"}
-                        </button>
+                        <div className="public-testimonial-footer">
+                          <time
+                            className="public-testimonial-date"
+                            dateTime={review.tanggal_ulasan}
+                          >
+                            {formatDateTime(review.tanggal_ulasan)}
+                          </time>
+                          <button
+                            className="public-testimonial-delete-btn"
+                            type="button"
+                            disabled={adminReviewActionId !== null}
+                            onClick={() => void deleteAdminReview(review.ulasan_id)}
+                          >
+                            {adminReviewActionId === review.ulasan_id ? "Deleting..." : "Delete"}
+                          </button>
+                        </div>
                       </article>
                     ))}
                   </div>
