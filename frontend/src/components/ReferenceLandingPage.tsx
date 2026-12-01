@@ -618,7 +618,7 @@ export function ReferenceLandingPage({
             <h4>How to Redeem</h4>
             <ul>
               <li>Instagram account must not be private (or proof must be shown via screenshot).</li>
-              <li>Message our admin to receive your unique 10% referral code (1 code discounts 1 participant seat; groupmates can combine their own codes).</li>
+              <li>Message our admin to receive your unique 10% referral code (1 code discounts 1 participant seat; groupmates can combine their own codes, up to 5 codes per booking).</li>
               <li>Cannot be combined with other promotions unless stated otherwise.</li>
             </ul>
           </div>

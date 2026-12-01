@@ -19,7 +19,7 @@ def lepas_kedaluwarsa_job() -> None:
 
 def kirim_email_job() -> None:
     try:
-        import kirim_email_antrian          # skrip di folder proyek
+        from app import kirim_email_antrian
         kirim_email_antrian.main(senyap=True)
     except Exception:
         log.exception("Tugas kirim email gagal")

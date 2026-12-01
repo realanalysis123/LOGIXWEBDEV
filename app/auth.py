@@ -29,11 +29,6 @@ def cek_password(password: str, hash_tersimpan: str | None) -> bool:
     except ValueError:                          # hash tidak valid (misalnya 'dummy')
         return False
 
-from datetime import datetime, timedelta, timezone
-
-import bcrypt
-import jwt
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
 def buat_token(nim: str) -> str:
     sekarang = datetime.now(timezone.utc)
@@ -60,9 +55,9 @@ def ambil_pengguna(nim: str) -> dict | None:
     # peran dihitung dari database setiap kali, bukan dari isi token
     with pool.connection() as conn:
         return conn.execute(
-            """SELECT a.nim, a.nama, a.prodi, a.no_hp, a.email, a.is_admin,
-                      EXISTS (SELECT 1 FROM tutor t WHERE t.nim = a.nim AND t.aktif) AS is_tutor,
-                      EXISTS (SELECT 1 FROM pelanggan p WHERE p.nim = a.nim) AS is_pelanggan
+            """SELECT a.nim, a.nama, a.prodi, a.no_hp, a.email, a.is_pelanggan,
+                      EXISTS (SELECT 1 FROM admin ad WHERE ad.nim = a.nim) AS is_admin,
+                      EXISTS (SELECT 1 FROM tutor t WHERE t.nim = a.nim AND t.aktif) AS is_tutor
                FROM anggota a WHERE a.nim = %s""",
             (nim,),
         ).fetchone()

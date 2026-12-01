@@ -17,3 +17,17 @@ storage/
 
 node_modules/
 dist/
+
+# Folder non-runtime (tidak perlu di-push ke repo produksi)
+migrations/
+tests/
+docs/
+archive/
+assets/
+scripts/
+
+# Editor, agent, & sinkronisasi lokal
+.agents/
+skills-lock.json
+.vscode/
+.tmp.driveupload/

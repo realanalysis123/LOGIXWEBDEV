@@ -19,7 +19,6 @@ import { apiBlob, apiMediaUrl, apiRequest } from "./lib/api";
 
 type Mode = "login" | "register" | "forgot-password" | "reset-password";
 type ReviewStatus = "menunggu" | "diterima" | "ditolak";
-type AttendanceStatus = "hadir" | "izin" | "sakit" | "alpa";
 type SessionMode = "reguler" | "paham";
 type ClassType = "online" | "offline";
 
@@ -54,27 +53,9 @@ type TutorClass = {
   penanggung_jawab: string;
   email_penanggung_jawab: string;
   materi: string;
+  rincian_materi?: string;
   peserta: { nim: string; nama: string; prodi: string }[];
   jadwal: { tanggal: string; waktu_mulai: string; waktu_selesai: string }[];
-};
-
-type AttendanceParticipant = {
-  nim: string;
-  nama: string;
-  prodi: string;
-  status: AttendanceStatus | null;
-};
-
-type AttendanceSession = {
-  jadwal_id: number;
-  no_pendaftaran: number;
-  tanggal: string;
-  waktu_mulai: string;
-  waktu_selesai: string;
-  kode_mk: string | null;
-  nama_mk: string | null;
-  tutor: string | null;
-  peserta: AttendanceParticipant[];
 };
 
 type PublicReview = {
@@ -169,6 +150,13 @@ type AdminReviewEdit = {
   star_rating: number;
 };
 
+type AdminClassSlot = {
+  slot_id: number;
+  tanggal: string;
+  waktu_mulai: string;
+  waktu_selesai: string;
+};
+
 type OfflineClass = {
   no_pendaftaran: number;
   kode_mk?: string | null;
@@ -178,6 +166,7 @@ type OfflineClass = {
   tutor: string | null;
   ruangan: string | null;
   jadwal: string | null;
+  jadwal_slots?: AdminClassSlot[];
 };
 
 type OnlineClass = {
@@ -189,6 +178,7 @@ type OnlineClass = {
   tutor: string | null;
   link_meeting: string | null;
   jadwal: string | null;
+  jadwal_slots?: AdminClassSlot[];
 };
 
 type ReferralAttachment = {
@@ -208,6 +198,8 @@ type CustomerRegistration = {
   kode_referral?: string | null;
   kode_referrals?: ReferralAttachment[];
   jumlah_peserta?: number;
+  maks_referral?: number;
+  bisa_dibatalkan?: boolean;
   bisa_tambah_referral?: boolean;
   sudah_klaim_referral?: boolean;
   jenis_kelas: ClassType | null;
@@ -221,11 +213,16 @@ type CustomerRegistration = {
     kode_mk: string;
     nama_mk: string;
     tutor: string;
+    tipe_paket_id?: number;
+    nama_tipe?: string;
     mode: string;
     jumlah_sesi: number;
     jenis_kelas: ClassType | null;
     ruangan: string | null;
     link_meeting: string | null;
+    jumlah_peserta?: number;
+    peserta?: { nim: string; nama: string; prodi: string }[];
+    materi?: { sesi_ke: number; modul_id: string; sub_materi: string }[];
     jadwal: { tanggal: string; waktu_mulai: string; waktu_selesai: string; status: string }[];
   }[];
 };
@@ -249,6 +246,8 @@ type RegistrationDetail = {
   kode_referral: string | null;
   kode_referrals?: ReferralAttachment[];
   jumlah_peserta?: number;
+  maks_referral?: number;
+  bisa_dibatalkan?: boolean;
   bisa_tambah_referral?: boolean;
   sudah_klaim_referral?: boolean;
   nama_tipe: string;
@@ -424,6 +423,8 @@ type SessionPackage = {
 
 type CourseChoice = {
   tutorNim: string | null;
+  packageTypeId: number | null;
+  jumlahPeserta: number;
   sessionPackageId: number | null;
   mode: SessionMode | null;
   moduleIds: string[];
@@ -455,13 +456,6 @@ type SelectedSlot = {
   jam_mulai: string;
 };
 
-type ExtraParticipant = {
-  nim: string;
-  nama: string;
-  prodi: string;
-  email: string;
-};
-
 type LoginResponse = {
   access_token: string;
   token_type: string;
@@ -486,16 +480,6 @@ const REGISTRATION_STATUS_LABELS: Record<string, string> = {
   kedaluwarsa: "Expired",
   batal: "Cancelled",
 };
-const ATTENDANCE_STATUS_LABELS: Record<AttendanceStatus, string> = {
-  hadir: "Present",
-  izin: "Absent",
-  sakit: "Absent",
-  alpa: "Absent",
-};
-const ATTENDANCE_SELECT_OPTIONS: { value: "hadir" | "alpa"; label: string }[] = [
-  { value: "hadir", label: "Present" },
-  { value: "alpa", label: "Absent" },
-];
 
 function formatDate(date: Date) {
   const year = date.getFullYear();
@@ -630,7 +614,6 @@ function App() {
   const [moduleCatalog, setModuleCatalog] = useState<Module[]>([]);
   const [moduleCatalogLoading, setModuleCatalogLoading] = useState(false);
   const [moduleCatalogError, setModuleCatalogError] = useState("");
-  const [extraParticipants, setExtraParticipants] = useState<ExtraParticipant[]>([]);
   const [referralCode, setReferralCode] = useState("");
   const [appliedReferrals, setAppliedReferrals] = useState<AppliedReferral[]>([]);
   const [referralChecking, setReferralChecking] = useState(false);
@@ -680,24 +663,6 @@ function App() {
   const [registrationActionBusyNo, setRegistrationActionBusyNo] = useState<number | null>(null);
   const [registrationActionError, setRegistrationActionError] = useState("");
   const [registrationActionNotice, setRegistrationActionNotice] = useState("");
-  const [attendanceSessions, setAttendanceSessions] = useState<AttendanceSession[]>([]);
-  const [attendanceLoading, setAttendanceLoading] = useState(false);
-  const [attendanceError, setAttendanceError] = useState("");
-  const [attendanceRefreshVersion, setAttendanceRefreshVersion] = useState(0);
-  const [attendanceActionError, setAttendanceActionError] = useState("");
-  const [attendanceActionNotice, setAttendanceActionNotice] = useState("");
-  const [attendanceEdits, setAttendanceEdits] = useState<Record<string, AttendanceStatus | "">>({});
-  const [attendanceActionBusy, setAttendanceActionBusy] = useState<string | null>(null);
-  const [attendanceStartDate, setAttendanceStartDate] = useState(() => {
-    const date = new Date();
-    date.setDate(date.getDate() - 90);
-    return formatDate(date);
-  });
-  const [attendanceEndDate, setAttendanceEndDate] = useState(() => {
-    const date = new Date();
-    date.setDate(date.getDate() + 275);
-    return formatDate(date);
-  });
   const [initialPublicReviews] = useState(readCachedPublicReviews);
   const [publicReviews, setPublicReviews] = useState(initialPublicReviews);
   const [publicReviewsLoading, setPublicReviewsLoading] = useState(
@@ -1134,59 +1099,6 @@ function App() {
       no_hp: user.no_hp ?? "",
     });
   }, [user]);
-
-  useEffect(() => {
-    const customer = Boolean(user && !user.is_admin && !user.is_tutor);
-    if (!user || workspace !== "attendance") return;
-    const token = sessionStorage.getItem("logix_access_token");
-    if (!token) return;
-
-    const controller = new AbortController();
-    const query = new URLSearchParams();
-    let path: string;
-    if (customer) {
-      path = "/absensi/saya";
-    } else {
-      query.set("awal", attendanceStartDate);
-      query.set("akhir", attendanceEndDate);
-      path = user.is_admin ? "/admin/absensi" : "/tutor/absensi";
-    }
-
-    setAttendanceLoading(true);
-    setAttendanceError("");
-    const queryString = query.toString();
-    apiRequest<AttendanceSession[]>(`${path}${queryString ? `?${queryString}` : ""}`, {
-      signal: controller.signal,
-      headers: { Authorization: "Bearer " + token },
-    })
-      .then(setAttendanceSessions)
-      .catch((requestError: unknown) => {
-        if (!controller.signal.aborted) {
-          setAttendanceError(
-            requestError instanceof Error
-              ? requestError.message
-              : "Unable to load attendance records.",
-          );
-        }
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setAttendanceLoading(false);
-      });
-
-    const refreshOnFocus = () => {
-      if (document.visibilityState === "visible") {
-        setAttendanceRefreshVersion((version) => version + 1);
-      }
-    };
-    window.addEventListener("focus", refreshOnFocus);
-    document.addEventListener("visibilitychange", refreshOnFocus);
-
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", refreshOnFocus);
-      document.removeEventListener("visibilitychange", refreshOnFocus);
-    };
-  }, [user, workspace, attendanceStartDate, attendanceEndDate, attendanceRefreshVersion]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1816,13 +1728,11 @@ function App() {
     }
   }
 
-  function selectedPackage() {
-    return packageTypes.find((item) => item.tipe_paket_id === selectedPackageTypeId);
-  }
-
   function courseChoice(code: string): CourseChoice {
     return courseChoices[code] ?? {
       tutorNim: null,
+      packageTypeId: null,
+      jumlahPeserta: 1,
       sessionPackageId: null,
       mode: null,
       moduleIds: [],
@@ -1830,6 +1740,11 @@ function App() {
       classType: null,
       offlineLocation: "",
     };
+  }
+
+  function coursePackageType(code: string) {
+    const packageTypeId = courseChoice(code).packageTypeId ?? selectedPackageTypeId;
+    return packageTypes.find((item) => item.tipe_paket_id === packageTypeId);
   }
 
   function courseSessionPackage(code: string) {
@@ -1841,6 +1756,8 @@ function App() {
     setCourseChoices((current) => {
       const choice = current[code] ?? {
         tutorNim: null,
+        packageTypeId: null,
+        jumlahPeserta: 1,
         sessionPackageId: null,
         mode: null,
         moduleIds: [],
@@ -1881,10 +1798,6 @@ function App() {
     });
   }
 
-  function minimumExtraParticipants() {
-    return Math.max(0, (selectedPackage()?.min_peserta ?? 1) - 1);
-  }
-
   function nextStep() {
     setFlowError("");
     if (step === 1 && selectedCourseCodes.length === 0) {
@@ -1896,8 +1809,10 @@ function App() {
       return;
     }
     if (step === 3) {
-      if (!selectedPackageTypeId) {
-        setFlowError("Choose a group size.");
+      const missingTierCourse = selectedCourseCodes.find((code) => !coursePackageType(code));
+      if (missingTierCourse) {
+        const name = courses.find((item) => item.kode_mk === missingTierCourse)?.nama_mk ?? missingTierCourse;
+        setFlowError(`Choose a group size (number of participants) for ${name}.`);
         return;
       }
       const incompleteCourse = selectedCourseCodes.find((code) => {
@@ -1912,18 +1827,16 @@ function App() {
           : `Choose a session package for ${name}.`);
         return;
       }
-      if (extraParticipants.length < minimumExtraParticipants()) {
-        setFlowError(`This package requires at least ${minimumExtraParticipants()} additional participant(s).`);
-        return;
-      }
-      if (extraParticipants.some((participant) =>
-        !participant.nim.trim()
-        || !participant.nama.trim()
-        || !participant.prodi.trim()
-        || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(participant.email),
-      )) {
-        setFlowError("Enter complete details and a valid email address for each additional participant.");
-        return;
+      for (const code of selectedCourseCodes) {
+        const name = courses.find((item) => item.kode_mk === code)?.nama_mk ?? code;
+        const pkgType = coursePackageType(code);
+        const minP = pkgType?.min_peserta ?? 1;
+        const maxP = pkgType?.maks_peserta ?? 1;
+        const jml = courseChoice(code).jumlahPeserta;
+        if (jml < minP || jml > maxP) {
+          setFlowError(`${name} (${pkgType ? formatPackageTierName(pkgType.nama_tipe) : ""}) requires ${minP === maxP ? minP : `${minP}–${maxP}`} participant(s).`);
+          return;
+        }
       }
     }
     if (step === 4) {
@@ -2050,14 +1963,6 @@ function App() {
   }
 
 
-  function updateParticipant(index: number, field: keyof ExtraParticipant, value: string) {
-    setExtraParticipants((current) =>
-      current.map((participant, position) =>
-        position === index ? { ...participant, [field]: value } : participant,
-      ),
-    );
-  }
-
   async function saveOnlineLink(
     event: FormEvent<HTMLFormElement>,
     onlineClass: OnlineClass,
@@ -2142,14 +2047,82 @@ function App() {
     }
   }
 
+  async function saveAdminClassSlot(
+    event: FormEvent<HTMLFormElement>,
+    slotId: number,
+    noPendaftaran: number,
+    kodeMk?: string | null,
+    namaMk?: string | null,
+  ) {
+    event.preventDefault();
+    const token = sessionStorage.getItem("logix_access_token");
+    if (!token) return;
+    const formData = new FormData(event.currentTarget);
+    const tanggal = String(formData.get("tanggal") ?? "").trim();
+    const jamMulai = String(formData.get("jam_mulai") ?? "").trim();
+    if (!tanggal || !jamMulai) return;
+
+    setClassDetailBusy(noPendaftaran);
+    setClassDetailError("");
+    setClassDetailNotice("");
+    try {
+      const result = await apiRequest<{
+        slot_id: number;
+        no_pendaftaran: number;
+        kode_mk: string;
+        tanggal: string;
+        waktu_mulai: string;
+        waktu_selesai: string;
+        jadwal: string | null;
+        jadwal_slots: AdminClassSlot[];
+      }>(`/admin/jadwal/${slotId}`, {
+        method: "PATCH",
+        headers: { Authorization: "Bearer " + token },
+        body: JSON.stringify({ tanggal, jam_mulai: jamMulai }),
+      });
+      setOnlineClasses((current) =>
+        current.map((item) =>
+          item.no_pendaftaran === noPendaftaran && (item.kode_mk ?? "") === (kodeMk ?? "")
+            ? { ...item, jadwal: result.jadwal, jadwal_slots: result.jadwal_slots }
+            : item,
+        ),
+      );
+      setOfflineClasses((current) =>
+        current.map((item) =>
+          item.no_pendaftaran === noPendaftaran && (item.kode_mk ?? "") === (kodeMk ?? "")
+            ? { ...item, jadwal: result.jadwal, jadwal_slots: result.jadwal_slots }
+            : item,
+        ),
+      );
+      setClassDetailNotice(
+        `Schedule updated for ${namaMk ?? `class #${noPendaftaran}`} (${result.tanggal} ${result.waktu_mulai}–${result.waktu_selesai} WIB).`,
+      );
+    } catch (requestError) {
+      setClassDetailError(
+        requestError instanceof Error ? requestError.message : "Unable to update class schedule.",
+      );
+    } finally {
+      setClassDetailBusy(null);
+    }
+  }
+
   const totalSelectedSessions = selectedCourseCodes.reduce(
     (sum, code) => sum + (courseSessionPackage(code)?.jumlah_sesi ?? 0),
     0,
   );
-  const participantCount = extraParticipants.length + 1;
-  const estimatedOriginalTotal =
-    (selectedPackage()?.tarif_per_sesi ?? 0) * participantCount * totalSelectedSessions;
-  const appliedReferralsCapped = appliedReferrals.slice(0, participantCount);
+  const participantCount = Math.max(
+    1,
+    ...selectedCourseCodes.map((code) => courseChoice(code).jumlahPeserta),
+  );
+  const estimatedOriginalTotal = selectedCourseCodes.reduce((sum, code) => {
+    const pkgType = coursePackageType(code);
+    const sessPkg = courseSessionPackage(code);
+    const courseStudents = courseChoice(code).jumlahPeserta;
+    return sum + (pkgType?.tarif_per_sesi ?? 0) * courseStudents * (sessPkg?.jumlah_sesi ?? 0);
+  }, 0);
+  const MAX_REFERRAL_CODES_PER_BOOKING = 5;
+  const maxReferralSlots = Math.min(participantCount, MAX_REFERRAL_CODES_PER_BOOKING);
+  const appliedReferralsCapped = appliedReferrals.slice(0, maxReferralSlots);
   const totalDiscountShare = appliedReferralsCapped.reduce(
     (sum, item) => sum + item.diskon_persen,
     0,
@@ -2183,15 +2156,15 @@ function App() {
       setReferralError("Enter a referral code first.");
       return;
     }
-    if (appliedReferrals.some((item) => item.kode === candidate)) {
+    if (appliedReferralsCapped.some((item) => item.kode === candidate)) {
       setReferralNotice("");
       setReferralError(`Code ${candidate} is already applied to this booking.`);
       return;
     }
-    if (appliedReferrals.length >= participantCount) {
+    if (appliedReferralsCapped.length >= maxReferralSlots) {
       setReferralNotice("");
       setReferralError(
-        `Maximum ${participantCount} referral code${participantCount === 1 ? "" : "s"} allowed (1 per participant).`,
+        `Maximum ${maxReferralSlots} referral ${maxReferralSlots === 1 ? "code" : "codes"} allowed for this booking (1 per participant, max ${MAX_REFERRAL_CODES_PER_BOOKING} per booking).`,
       );
       return;
     }
@@ -2205,8 +2178,11 @@ function App() {
         body: JSON.stringify({ kode: candidate }),
       });
       setAppliedReferrals((current) => {
-        if (current.some((item) => item.kode === result.kode)) return current;
-        return [...current, result];
+        const trimmed = current.slice(0, maxReferralSlots);
+        if (trimmed.some((item) => item.kode === result.kode) || trimmed.length >= maxReferralSlots) {
+          return trimmed;
+        }
+        return [...trimmed, result];
       });
       setReferralCode("");
       setReferralNotice(
@@ -2264,6 +2240,7 @@ function App() {
   }
 
   function renderReferralInput(inputId: string, labelText: string) {
+    const referralLimitReached = appliedReferralsCapped.length >= maxReferralSlots;
     return (
       <div className="referral-apply-box">
         <label htmlFor={inputId}>{labelText}</label>
@@ -2273,7 +2250,7 @@ function App() {
             value={referralCode}
             placeholder="e.g. LGX-7K2M9Q"
             maxLength={50}
-            disabled={registrationNo !== null || appliedReferrals.length >= participantCount}
+            disabled={registrationNo !== null || referralLimitReached}
             onChange={(event) => {
               const next = event.target.value.toUpperCase().replace(/\s+/g, "");
               setReferralCode(next);
@@ -2287,13 +2264,13 @@ function App() {
               referralChecking
               || !referralCode.trim()
               || registrationNo !== null
-              || appliedReferrals.length >= participantCount
+              || referralLimitReached
             }
             onClick={() => void applyReferralCode()}
           >
             {referralChecking ? "Checking..." : "Add code"}
           </button>
-          {(appliedReferrals.length > 0 || referralCode) && registrationNo === null && (
+          {(appliedReferralsCapped.length > 0 || referralCode) && registrationNo === null && (
             <button
               type="button"
               className="text-button"
@@ -2303,9 +2280,9 @@ function App() {
             </button>
           )}
         </div>
-        {appliedReferrals.length > 0 && (
+        {appliedReferralsCapped.length > 0 && (
           <div className="referral-applied-chips" aria-label="Applied referral codes">
-            {appliedReferrals.map((item) => (
+            {appliedReferralsCapped.map((item) => (
               <span className="referral-applied-chip" key={item.kode}>
                 <code>{item.kode}</code>
                 <span>-{item.diskon_persen}% · 1 seat</span>
@@ -2323,15 +2300,8 @@ function App() {
           </div>
         )}
         <p className="referral-slot-hint">
-          {Math.min(appliedReferrals.length, participantCount)} of {participantCount}{" "}
-          {participantCount === 1 ? "seat" : "seats"} discounted · Each code gives 10% OFF 1 participant&apos;s share. Groupmates can share their codes here or apply their own later under My Registrations.
+          {appliedReferralsCapped.length}/{maxReferralSlots} {maxReferralSlots === 1 ? "code" : "codes"} applied · Max 1 code per participant (up to {MAX_REFERRAL_CODES_PER_BOOKING} codes per booking). Each code gives 10% OFF 1 participant&apos;s share.
         </p>
-        {appliedReferrals.length > participantCount && (
-          <p className="form-message error" role="alert">
-            You applied {appliedReferrals.length} codes for {participantCount} participant
-            {participantCount === 1 ? "" : "s"}. Remove {appliedReferrals.length - participantCount} extra code(s).
-          </p>
-        )}
         {referralNotice && <p className="form-message success">{referralNotice}</p>}
         {referralError && <p className="form-message error" role="alert">{referralError}</p>}
       </div>
@@ -2344,6 +2314,8 @@ function App() {
     const choices = selectedCourseCodes.map((code) => ({
       kode_mk: code,
       tutor_nim: courseChoice(code).tutorNim,
+      tipe_paket_id: courseChoice(code).packageTypeId ?? selectedPackageTypeId,
+      jumlah_peserta: courseChoice(code).jumlahPeserta,
       paket_sesi_id: courseChoice(code).sessionPackageId,
       modul_ids: courseChoice(code).moduleIds,
       jenis_kelas: courseChoice(code).classType,
@@ -2352,10 +2324,10 @@ function App() {
         : null,
     }));
     const primaryChoice = choices[0];
-    if (!selectedPackageTypeId || !primaryChoice || !primaryChoice.jenis_kelas || choices.some((choice) =>
-      !choice.tutor_nim || !choice.paket_sesi_id || choice.modul_ids.length === 0 || !choice.jenis_kelas,
+    if (!primaryChoice || !primaryChoice.tipe_paket_id || !primaryChoice.jenis_kelas || choices.some((choice) =>
+      !choice.tutor_nim || !choice.tipe_paket_id || !choice.paket_sesi_id || choice.modul_ids.length === 0 || !choice.jenis_kelas,
     )) {
-      setFlowError("Complete the tutor, package, materials, and class format for each subject.");
+      setFlowError("Complete the tutor, group size, package, materials, and class format for each subject.");
       return;
     }
     const courseMissingLocation = choices.find((choice) =>
@@ -2370,13 +2342,13 @@ function App() {
     const pendingTypedCode = referralCode.trim().toUpperCase();
     const referralCodesToSubmit = Array.from(
       new Set([
-        ...appliedReferrals.map((item) => item.kode),
+        ...appliedReferralsCapped.map((item) => item.kode),
         ...(pendingTypedCode ? [pendingTypedCode] : []),
       ]),
     );
-    if (referralCodesToSubmit.length > participantCount) {
+    if (referralCodesToSubmit.length > maxReferralSlots) {
       setFlowError(
-        `Too many referral codes (${referralCodesToSubmit.length}) for ${participantCount} participant${participantCount === 1 ? "" : "s"}. Remove extra code(s) first.`,
+        `Maximum ${maxReferralSlots} referral ${maxReferralSlots === 1 ? "code" : "codes"} allowed for this booking (1 per participant, max ${MAX_REFERRAL_CODES_PER_BOOKING} per booking).`,
       );
       return;
     }
@@ -2384,12 +2356,13 @@ function App() {
     setFlowError("");
     try {
       let no = registrationNo;
+      let createdNewDraft = false;
       if (no === null) {
         const draft = await apiRequest<{ no_pendaftaran: number }>("/pendaftaran", {
           method: "POST",
           headers: { Authorization: "Bearer " + token },
           body: JSON.stringify({
-            tipe_paket_id: selectedPackageTypeId,
+            tipe_paket_id: primaryChoice.tipe_paket_id,
             paket_sesi_id: choices[0].paket_sesi_id,
             jenis_kelas: primaryChoice.jenis_kelas,
             lokasi_offline: primaryChoice.lokasi_offline,
@@ -2398,25 +2371,37 @@ function App() {
             kode_referrals: referralCodesToSubmit,
             kode_mk: selectedCourseCodes,
             modul_ids: choices.flatMap((choice) => choice.modul_ids),
-            peserta_tambahan: extraParticipants,
+            jumlah_peserta: participantCount,
             pilihan_matkul: choices,
           }),
         });
         no = draft.no_pendaftaran;
-        setRegistrationNo(no);
+        createdNewDraft = true;
       }
 
-      const result = await apiRequest<Record<string, unknown>>(`/pendaftaran/${no}/ajukan`, {
-        method: "POST",
-        headers: { Authorization: "Bearer " + token },
-        body: JSON.stringify({
-          sesi_per_matkul: Object.fromEntries(
-            selectedCourseCodes.map((code) => [code, courseChoice(code).slots]),
-          ),
-        }),
-      });
-      setRegistration(result);
-      setStep(6);
+      try {
+        const result = await apiRequest<Record<string, unknown>>(`/pendaftaran/${no}/ajukan`, {
+          method: "POST",
+          headers: { Authorization: "Bearer " + token },
+          body: JSON.stringify({
+            sesi_per_matkul: Object.fromEntries(
+              selectedCourseCodes.map((code) => [code, courseChoice(code).slots]),
+            ),
+          }),
+        });
+        setRegistrationNo(no);
+        setRegistration(result);
+        setStep(6);
+      } catch (ajukanError) {
+        if (createdNewDraft && no !== null) {
+          await apiRequest(`/pendaftaran/${no}/batal`, {
+            method: "POST",
+            headers: { Authorization: "Bearer " + token },
+          }).catch(() => undefined);
+          setRegistrationNo(null);
+        }
+        throw ajukanError;
+      }
     } catch (requestError) {
       setFlowError(
         requestError instanceof Error
@@ -2540,72 +2525,30 @@ function App() {
     }
   }
 
-  async function cancelCustomerRegistration(no: number) {
-    if (!window.confirm(`Cancel unpaid registration #${no}?`)) return;
+  async function cancelActiveCheckoutRegistration() {
+    if (registrationNo === null || paymentReceiptId !== null) return;
+    if (!window.confirm(`Cancel registration #${registrationNo} before payment?`)) return;
     const token = sessionStorage.getItem("logix_access_token");
     if (!token) return;
-    setRegistrationActionBusyNo(no);
-    setRegistrationActionError("");
-    setRegistrationActionNotice("");
+    setBusy(true);
+    setFlowError("");
     try {
-      await apiRequest(`/pendaftaran/${no}/batal`, {
+      await apiRequest(`/pendaftaran/${registrationNo}/batal`, {
         method: "POST",
         headers: { Authorization: "Bearer " + token },
       });
+      setRegistrationNo(null);
+      setRegistration(null);
+      setPaymentReceiptId(null);
+      setReceiptFile(null);
+      setStep(5);
       await refreshRegistrationHistory();
-      setRegistrationDetail(await ambilDetailPendaftaran(no));
-      setRegistrationActionNotice(`Registration #${no} has been cancelled.`);
     } catch (requestError) {
-      setRegistrationActionError(
+      setFlowError(
         requestError instanceof Error ? requestError.message : "Unable to cancel this registration.",
       );
     } finally {
-      setRegistrationActionBusyNo(null);
-    }
-  }
-
-  async function saveAttendance(sessionId: number, nim: string) {
-    const session = attendanceSessions.find((item) => item.jadwal_id === sessionId);
-    const participant = session?.peserta.find((item) => item.nim === nim);
-    const status = attendanceEdits[`${sessionId}:${nim}`] ?? participant?.status ?? "";
-    if (!status || !session || status === participant?.status) return;
-
-    const key = `${sessionId}:${nim}`;
-    const token = sessionStorage.getItem("logix_access_token");
-    if (!token) {
-      setAttendanceActionError("Your session has expired. Please sign in again.");
-      return;
-    }
-    setAttendanceActionBusy(key);
-    setAttendanceActionError("");
-    setAttendanceActionNotice("");
-    try {
-      await apiRequest<{ jadwal_id: number; nim: string; status: AttendanceStatus }>(
-        `${user?.is_admin ? "/admin" : "/tutor"}/absensi/${sessionId}/${encodeURIComponent(nim)}`,
-        {
-          method: "PATCH",
-          headers: { Authorization: "Bearer " + token },
-          body: JSON.stringify({ status }),
-        },
-      );
-      setAttendanceSessions((current) => current.map((item) => (
-        item.jadwal_id === sessionId
-          ? {
-            ...item,
-            peserta: item.peserta.map((person) => (
-              person.nim === nim ? { ...person, status } : person
-            )),
-          }
-          : item
-      )));
-      setAttendanceEdits((current) => ({ ...current, [key]: status }));
-      setAttendanceActionNotice("Attendance saved successfully.");
-    } catch (requestError) {
-      setAttendanceActionError(
-        requestError instanceof Error ? requestError.message : "Unable to save attendance.",
-      );
-    } finally {
-      setAttendanceActionBusy(null);
+      setBusy(false);
     }
   }
 
@@ -2995,6 +2938,8 @@ function App() {
       } else if (!next[code]) {
         next[code] = {
           tutorNim: null,
+          packageTypeId: null,
+          jumlahPeserta: 1,
           sessionPackageId: null,
           mode: null,
           moduleIds: [],
@@ -3042,12 +2987,6 @@ function App() {
     { id: "booking", label: "Book a class", icon: "booking", visible: !user.is_admin && !user.is_tutor },
     { id: "registrations", label: "My registrations", icon: "registrations", visible: !user.is_admin && !user.is_tutor },
     {
-      id: "attendance",
-      label: user.is_admin ? "Attendance review" : user.is_tutor ? "Attendance" : "My attendance",
-      icon: "attendance",
-      visible: !user.is_admin && !user.is_tutor,
-    },
-    {
       id: "reviews",
       label: user.is_admin ? "Review moderation" : "My reviews",
       icon: "reviews",
@@ -3058,12 +2997,6 @@ function App() {
       label: user.is_tutor ? "Tutor desk" : "My modules",
       icon: "modules",
       visible: !user.is_admin || user.is_tutor,
-    },
-    {
-      id: "attendance",
-      label: user.is_admin ? "Attendance review" : "Attendance",
-      icon: "attendance",
-      visible: user.is_admin || user.is_tutor,
     },
     { id: "availability", label: "My availability", icon: "availability", visible: user.is_tutor },
     {
@@ -3083,11 +3016,7 @@ function App() {
       ? user.is_tutor ? "Your tutor desk." : "Your learning library."
       : workspace === "registrations"
         ? "Your registrations."
-        : workspace === "attendance"
-          ? user.is_admin
-            ? "Attendance oversight."
-            : user.is_tutor ? "Class attendance." : "Your attendance."
-          : workspace === "reviews"
+        : workspace === "reviews"
             ? user.is_admin ? "Review moderation." : "Your reviews."
             : workspace === "payments"
               ? "Payment verification."
@@ -3110,13 +3039,7 @@ function App() {
         : "Your paid classes, organized into focused study materials."
       : workspace === "registrations"
         ? "Review every booking, payment deadline, and proof status in one place."
-        : workspace === "attendance"
-          ? user.is_admin
-            ? "Review attendance records across confirmed classes."
-            : user.is_tutor
-              ? "Record and update attendance for your confirmed sessions."
-              : "Check attendance for your class sessions."
-          : workspace === "reviews"
+        : workspace === "reviews"
             ? user.is_admin
               ? "Approve testimonials before they appear publicly."
               : "Share your learning experience and track its moderation status."
@@ -3549,54 +3472,10 @@ function App() {
                     <p className="catalog-state">Loading packages...</p>
                   ) : (
                     <>
-                      <div className="class-tier-panel" role="group" aria-label="Choose class format">
-                        <div className="class-tier-topbar">
-                          <span className="section-kicker">CLASS FORMAT & GROUP SIZE</span>
-                          <span className="class-tier-meta">Choose 1-on-1 private tutoring or a group class</span>
-                        </div>
-                        <div className="class-tier-list">
-                          {packageTypes.filter((item) => item.tipe_paket_id <= 4).map((item) => {
-                            const selected = selectedPackageTypeId === item.tipe_paket_id;
-                            const isPrivate = item.maks_peserta === 1;
-                            return (
-                              <button
-                                key={item.tipe_paket_id}
-                                className={selected ? "class-tier-row selected" : "class-tier-row"}
-                                type="button"
-                                role="radio"
-                                aria-checked={selected}
-                                onClick={() => {
-                                  setSelectedPackageTypeId(item.tipe_paket_id);
-                                  setExtraParticipants((current) => current.slice(0, item.maks_peserta - 1));
-                                }}
-                              >
-                                <div className="col-tier-badge">
-                                  <span className={isPrivate ? "tier-icon-badge private" : "tier-icon-badge group"}>
-                                    {renderTierPersonIcons(item.maks_peserta)}
-                                  </span>
-                                  <div>
-                                    <strong>{formatPackageTierName(item.nama_tipe)}</strong>
-                                    <small>{isPrivate ? "Personal 1-on-1 tutoring" : `${item.min_peserta}–${item.maks_peserta} students collaborative`}</small>
-                                  </div>
-                                </div>
-                                <div className="col-tier-price">
-                                  <span className="tier-price-val">{formatPrice(item.tarif_per_sesi)}</span>
-                                  <small>/ session / student</small>
-                                </div>
-                                <div className="col-tier-action">
-                                  <span className={selected ? "tier-select-pill selected" : "tier-select-pill"}>
-                                    {selected ? "✓ Selected" : "+ Select"}
-                                  </span>
-                                </div>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      {selectedCourseCodes.map((code) => {
+                      {selectedCourseCodes.map((code, courseIndex) => {
                         const course = courses.find((item) => item.kode_mk === code);
                         const choice = courseChoice(code);
+                        const selectedCourseTier = coursePackageType(code);
                         const selectedSessionPackage = courseSessionPackage(code);
                         const courseModules = moduleCatalog.filter((module) => module.kode_mk === code);
                         return (
@@ -3606,17 +3485,116 @@ function App() {
                                 <h3 id={`package-${code}`}>{course?.nama_mk ?? code}</h3>
                               </div>
                               <span className="subject-config-meta">
+                                {selectedCourseTier
+                                  ? `${formatPackageTierName(selectedCourseTier.nama_tipe)} (${choice.jumlahPeserta} ${choice.jumlahPeserta === 1 ? "student" : "students"})`
+                                  : "Group size not selected"}
+                                {" · "}
                                 {selectedSessionPackage
-                                  ? `${selectedSessionPackage.jumlah_sesi} ${selectedSessionPackage.jumlah_sesi === 1 ? "session" : "sessions"} configured`
+                                  ? `${selectedSessionPackage.jumlah_sesi} ${selectedSessionPackage.jumlah_sesi === 1 ? "session" : "sessions"}`
                                   : "Package not selected"}
                               </span>
                             </div>
 
                             <div className="subject-config-content">
-                              {/* 1. Learning Style Switcher */}
+                              {/* 1. Group Size / Class Format per Subject */}
                               <div className="config-section">
                                 <div className="config-section-label">
-                                  <span>1. LEARNING STYLE</span>
+                                  <span>1. CLASS FORMAT &amp; GROUP SIZE ({course?.nama_mk ?? code})</span>
+                                  <small>Choose 1-on-1 private tutoring or a group class specifically for this subject</small>
+                                </div>
+                                <div className="class-tier-list" role="radiogroup" aria-label={`Choose group size for ${course?.nama_mk ?? code}`}>
+                                  {packageTypes.filter((item) => item.tipe_paket_id <= 4).map((item) => {
+                                    const selected = (choice.packageTypeId ?? selectedPackageTypeId) === item.tipe_paket_id;
+                                    const isPrivate = item.maks_peserta === 1;
+                                    return (
+                                      <button
+                                        key={item.tipe_paket_id}
+                                        className={selected ? "class-tier-row selected" : "class-tier-row"}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={selected}
+                                        onClick={() => {
+                                          if (courseIndex === 0 || selectedPackageTypeId === null) {
+                                            setSelectedPackageTypeId(item.tipe_paket_id);
+                                          }
+                                          updateCourseChoice(code, (current) => ({
+                                            ...current,
+                                            packageTypeId: item.tipe_paket_id,
+                                            jumlahPeserta: Math.min(item.maks_peserta, Math.max(item.min_peserta, current.jumlahPeserta || item.min_peserta)),
+                                          }));
+                                          setFlowError("");
+                                        }}
+                                      >
+                                        <div className="col-tier-badge">
+                                          <span className={isPrivate ? "tier-icon-badge private" : "tier-icon-badge group"}>
+                                            {renderTierPersonIcons(item.maks_peserta)}
+                                          </span>
+                                          <div>
+                                            <strong>{formatPackageTierName(item.nama_tipe)}</strong>
+                                            <small>{isPrivate ? "Personal 1-on-1 tutoring" : `${item.min_peserta}–${item.maks_peserta} students collaborative`}</small>
+                                          </div>
+                                        </div>
+                                        <div className="col-tier-price">
+                                          <span className="tier-price-val">{formatPrice(item.tarif_per_sesi)}</span>
+                                          <small>/ session / student</small>
+                                        </div>
+                                        <div className="col-tier-action">
+                                          <span className={selected ? "tier-select-pill selected" : "tier-select-pill"}>
+                                            {selected ? "✓ Selected" : "+ Select"}
+                                          </span>
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+
+                                {selectedCourseTier && selectedCourseTier.maks_peserta > 1 && (
+                                  <div className="participant-section" style={{ marginTop: "1rem" }}>
+                                    <div className="config-section-label" style={{ marginBottom: "0.65rem" }}>
+                                      <span>PARTICIPANTS FOR {course?.nama_mk?.toUpperCase() ?? code}</span>
+                                      <small>Choose total students in this class ({selectedCourseTier.min_peserta}–{selectedCourseTier.maks_peserta} students)</small>
+                                    </div>
+                                    <div className="segmented-mode-bar" role="radiogroup" aria-label={`Number of participants for ${course?.nama_mk ?? code}`}>
+                                      {Array.from(
+                                        { length: selectedCourseTier.maks_peserta - selectedCourseTier.min_peserta + 1 },
+                                        (_, idx) => selectedCourseTier.min_peserta + idx,
+                                      ).map((countOption) => {
+                                        const active = choice.jumlahPeserta === countOption;
+                                        return (
+                                          <button
+                                            key={countOption}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={active}
+                                            className={active ? "segmented-mode-btn active" : "segmented-mode-btn"}
+                                            onClick={() => {
+                                              updateCourseChoice(code, (current) => ({
+                                                ...current,
+                                                jumlahPeserta: countOption,
+                                              }));
+                                              setFlowError("");
+                                            }}
+                                          >
+                                            <span className="mode-btn-head">
+                                              <span className="mode-btn-icon" aria-hidden="true">👥</span>
+                                              <span className="mode-btn-text">{countOption} {countOption === 1 ? "Student" : "Students"}</span>
+                                              {active && <span className="mode-btn-indicator" aria-hidden="true">✓</span>}
+                                            </span>
+                                            <span className="mode-btn-desc">
+                                              {formatPrice(selectedCourseTier.tarif_per_sesi * countOption)} / session total
+                                            </span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 2. Learning Style Switcher */}
+                              <div className="config-section">
+                                <div className="config-section-label">
+                                  <span>2. LEARNING STYLE</span>
                                   <small>Select curriculum depth for this subject</small>
                                 </div>
 
@@ -3655,11 +3633,11 @@ function App() {
                                 </div>
                               </div>
 
-                              {/* 2. Session Count Table */}
+                              {/* 3. Session Count Table */}
                               {choice.mode && (
                                 <div className="config-section">
                                   <div className="config-section-label">
-                                    <span>2. NUMBER OF SESSIONS · {choice.mode === "paham" ? "FOCUS" : "REGULAR"}</span>
+                                    <span>3. NUMBER OF SESSIONS · {choice.mode === "paham" ? "FOCUS" : "REGULAR"}</span>
                                     <small>Select the total hours of tutoring for this subject</small>
                                   </div>
 
@@ -3720,12 +3698,12 @@ function App() {
                                 </div>
                               )}
 
-                              {/* 3. Study Topics Checklist */}
+                              {/* 4. Study Topics Checklist */}
                               {selectedSessionPackage && (
                                 <div className="config-section">
                                   <div className="config-section-label-split">
                                     <div>
-                                      <span>3. STUDY TOPICS ({choice.moduleIds.length}/{selectedSessionPackage.jumlah_materi} SELECTED)</span>
+                                      <span>4. STUDY TOPICS ({choice.moduleIds.length}/{selectedSessionPackage.jumlah_materi} SELECTED)</span>
                                       <small>Choose the exact sub-topics for your sessions</small>
                                     </div>
                                     <span className="selection-count">
@@ -3755,7 +3733,7 @@ function App() {
                                           >
                                             <span className="col-topic-idx">
                                               {selected ? (
-                                                <span className="topic-sess-tag">Session {selectedIndex + 1}</span>
+                                                <span className="topic-sess-tag">Session {materialSessionNumber(code, selectedIndex)}</span>
                                               ) : (
                                                 <span className="topic-unsel-tag">+</span>
                                               )}
@@ -3785,49 +3763,8 @@ function App() {
                         );
                       })}
 
-                      {selectedPackageTypeId !== null && (
+                      {selectedCourseCodes.some((code) => Boolean(coursePackageType(code))) && (
                         <div className="participant-section">
-                          <div className="catalog-section-heading">
-                            <div>
-                              <span className="section-kicker">GROUP DETAILS</span>
-                              <h2>Other participants</h2>
-                            </div>
-                            <span className="selection-count">
-                              {extraParticipants.length + 1} participant{extraParticipants.length === 0 ? "" : "s"}
-                            </span>
-                          </div>
-                          {extraParticipants.map((participant, index) => (
-                            <div className="participant-card" key={index}>
-                              <strong>Participant {index + 2}</strong>
-                              <label>Student ID (NIM)
-                                <input required value={participant.nim} onChange={(event) => updateParticipant(index, "nim", event.target.value)} />
-                              </label>
-                              <label>Full name
-                                <input required value={participant.nama} onChange={(event) => updateParticipant(index, "nama", event.target.value)} />
-                              </label>
-                              <label>Degree program
-                                <input required value={participant.prodi} onChange={(event) => updateParticipant(index, "prodi", event.target.value)} />
-                              </label>
-                              <label>Email
-                                <input required type="email" value={participant.email} onChange={(event) => updateParticipant(index, "email", event.target.value)} />
-                              </label>
-                              <button
-                                className="text-button"
-                                type="button"
-                                onClick={() => setExtraParticipants((current) => current.filter((_, position) => position !== index))}
-                              >Remove participant</button>
-                            </div>
-                          ))}
-                          {(selectedPackage()?.maks_peserta ?? 1) - 1 > extraParticipants.length && (
-                            <button
-                              className="button-secondary"
-                              type="button"
-                              onClick={() => setExtraParticipants((current) => [
-                                ...current,
-                                { nim: "", nama: "", prodi: "", email: "" },
-                              ])}
-                            >Add participant</button>
-                          )}
                           {renderReferralInput(
                             "referral-step3-input",
                             "Referral codes (optional · 10% OFF per participant seat)",
@@ -4425,8 +4362,7 @@ function App() {
                       {appliedReferralsCapped.length > 0 && (
                         <div className="booking-price-row discount">
                           <span>
-                            Referral discount ({appliedReferralsCapped.length}/{participantCount}{" "}
-                            {participantCount === 1 ? "seat" : "seats"} · {appliedReferralsCapped.map((item) => item.kode).join(", ")})
+                            Referral discount ({appliedReferralsCapped.map((item) => item.kode).join(", ")})
                           </span>
                           <strong>-{formatPrice(estimatedDiscountAmount)}</strong>
                         </div>
@@ -4451,10 +4387,11 @@ function App() {
                   <div className="review-card">
                     <div><span>Subjects</span><strong>{courses.filter((course) => selectedCourseCodes.includes(course.kode_mk)).map((course) => course.nama_mk).join(", ")}</strong></div>
                     <div>
-                      <span>Tutor, package, and materials by subject</span>
+                      <span>Tutor, package, group size, and materials by subject</span>
                       <strong>{selectedCourseCodes.map((code) => {
                         const course = courses.find((item) => item.kode_mk === code);
                         const choice = courseChoice(code);
+                        const pkgType = coursePackageType(code);
                         const sessionPackage = courseSessionPackage(code);
                         const tutor = tutors.find((item) => item.nim === choice.tutorNim);
                         const materials = choice.moduleIds.map((moduleId, index) => {
@@ -4469,11 +4406,23 @@ function App() {
                         const sessionMode = sessionPackage
                           ? SESSION_MODE_LABELS[sessionPackage.mode] ?? sessionPackage.mode
                           : "—";
-                        return `${course?.nama_mk ?? code}: ${tutor?.nama ?? "—"} · ${sessionPackage?.jumlah_sesi ?? 0} sessions (${sessionMode}) · ${classFormat} · ${materials.join(", ")}`;
+                        const tierText = pkgType ? formatPackageTierName(pkgType.nama_tipe) : "—";
+                        const courseParticipants = choice.jumlahPeserta;
+                        return `${course?.nama_mk ?? code}: ${tutor?.nama ?? "—"} · ${tierText} (${courseParticipants} ${courseParticipants === 1 ? "student" : "students"}) · ${sessionPackage?.jumlah_sesi ?? 0} sessions (${sessionMode}) · ${classFormat} · ${materials.join(", ")}`;
                       }).join(" | ")}</strong>
                     </div>
-                    <div><span>Group package</span><strong>{selectedPackage() ? formatPackageTierName(selectedPackage()!.nama_tipe) : ""}</strong></div>
-                    <div><span>Participants</span><strong>{extraParticipants.length + 1} participant{extraParticipants.length === 0 ? "" : "s"}</strong></div>
+                    <div>
+                      <span>Group packages</span>
+                      <strong>
+                        {selectedCourseCodes.map((code) => {
+                          const course = courses.find((item) => item.kode_mk === code);
+                          const pkgType = coursePackageType(code);
+                          const count = courseChoice(code).jumlahPeserta;
+                          return `${course?.nama_mk ?? code}: ${pkgType ? formatPackageTierName(pkgType.nama_tipe) : "—"} (${count} ${count === 1 ? "person" : "people"})`;
+                        }).join(" · ")}
+                      </strong>
+                    </div>
+                    <div><span>Total unique participants</span><strong>{participantCount} participant{participantCount === 1 ? "" : "s"}</strong></div>
                     <div>
                       <span>Schedules by subject</span>
                       <strong>{selectedCourseCodes.map((code) => {
@@ -4665,6 +4614,14 @@ function App() {
                             <button className="button-primary checkout-submit-btn" type="submit" disabled={busy || !receiptFile}>
                               {busy ? "Uploading receipt..." : "Submit Payment Proof →"}
                             </button>
+                            <button
+                              className="customer-cancel-button"
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void cancelActiveCheckoutRegistration()}
+                            >
+                              {busy ? "Please wait..." : "Cancel booking"}
+                            </button>
                           </form>
                         )}
                       </div>
@@ -4745,9 +4702,21 @@ function App() {
                       {!busy && <span aria-hidden="true">→</span>}
                     </button>
                   ) : (
-                    <button className="button-primary" type="button" onClick={() => setStep(7)}>
-                      Continue to payment <span aria-hidden="true">→</span>
-                    </button>
+                    <>
+                      {registrationNo !== null && paymentReceiptId === null && (
+                        <button
+                          className="customer-cancel-button"
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void cancelActiveCheckoutRegistration()}
+                        >
+                          {busy ? "Please wait..." : "Cancel booking"}
+                        </button>
+                      )}
+                      <button className="button-primary" type="button" onClick={() => setStep(7)}>
+                        Continue to payment <span aria-hidden="true">→</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -4791,6 +4760,17 @@ function App() {
                                         <span className="section-kicker">{course.kode_mk}</span>
                                         <h3>{course.nama_mk}</h3>
                                         <p><strong>Tutor:</strong> {course.tutor}</p>
+                                        {course.nama_tipe && (
+                                          <p>
+                                            <strong>Group size:</strong> {formatPackageTierName(course.nama_tipe)} ({course.jumlah_peserta ?? 1} {(course.jumlah_peserta ?? 1) === 1 ? "student" : "students"})
+                                          </p>
+                                        )}
+                                        {course.materi && course.materi.length > 0 && (
+                                          <p>
+                                            <strong>Materials:</strong>{" "}
+                                            {course.materi.map((m) => `Session ${m.sesi_ke}: ${m.sub_materi}`).join(" · ")}
+                                          </p>
+                                        )}
                                         <p><strong>Schedule:</strong> {course.jadwal
                                           .map((slot) => `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })} ${slot.waktu_mulai.slice(0, 5)}`)
                                           .join(" · ") || "Schedule pending"}</p>
@@ -4889,6 +4869,11 @@ function App() {
                                 ).join(" / ") || "Not set"}</strong>
                                 <span>Study mode</span><strong>{SESSION_MODE_LABELS[tutorClass.mode] ?? tutorClass.mode} · {tutorClass.jumlah_sesi} sessions</strong>
                                 <span>Subjects</span><strong>{tutorClass.materi || "—"}</strong>
+                                {tutorClass.rincian_materi && (
+                                  <>
+                                    <span>Selected topics</span><strong>{tutorClass.rincian_materi}</strong>
+                                  </>
+                                )}
                                 <span>Payment status</span><strong>{formatStatus(tutorClass.status)}</strong>
                               </div>
                               {tutorClass.jenis_kelas?.split(", ").includes("online") && (
@@ -5027,7 +5012,6 @@ function App() {
                     <div className="customer-registration-list">
                       {customerRegistrations.map((item) => {
                         const paid = item.status === "lunas" || item.status === "selesai";
-                        const unpaid = item.status === "draft" || item.status === "menunggu_pembayaran";
                         return (
                           <article className="payment-proof-card customer-registration-card" key={item.no_pendaftaran}>
                             <div className="payment-proof-card-top">
@@ -5041,7 +5025,12 @@ function App() {
                               <span className="payment-proof-id">REGISTRATION #{item.no_pendaftaran}</span>
                             </div>
                             <div className="payment-proof-meta">
-                              <span>Package</span><strong>{formatPackageTierName(item.nama_tipe)}</strong>
+                              <span>Package</span>
+                              <strong>
+                                {item.detail_matkul?.length
+                                  ? Array.from(new Set(item.detail_matkul.map((c) => formatPackageTierName(c.nama_tipe ?? item.nama_tipe)))).join(" / ")
+                                  : formatPackageTierName(item.nama_tipe)}
+                              </strong>
                               <span>Subjects</span><strong>{item.detail_matkul?.map((course) => course.nama_mk).join(", ") || formatPackageTierName(item.nama_tipe)}</strong>
                               <span>Submitted</span><strong>{formatDateTime(item.tanggal_daftar)}</strong>
                               <span>Amount</span>
@@ -5057,9 +5046,6 @@ function App() {
                                           : item.kode_referral
                                             ? ` · ${item.kode_referral}`
                                             : ""}
-                                        {item.jumlah_peserta && item.jumlah_peserta > 1 && item.kode_referrals?.length
-                                          ? ` · ${item.kode_referrals.length}/${item.jumlah_peserta} seats`
-                                          : ""}
                                         )
                                       </small>
                                     )}
@@ -5069,12 +5055,10 @@ function App() {
                               <span>Payment deadline</span><strong>{item.batas_bayar ? formatDateTime(item.batas_bayar) : "—"}</strong>
                               <span>Your role</span><strong>{item.peran}</strong>
                             </div>
-                            {item.bisa_tambah_referral && !(item.peran !== "penanggung jawab" && item.sudah_klaim_referral) && (
+                            {item.bisa_tambah_referral && (
                               <div className="registration-referral-claim">
                                 <label htmlFor={`history-referral-${item.no_pendaftaran}`}>
-                                  {item.peran === "penanggung jawab"
-                                    ? `Add participant referral code (${item.kode_referrals?.length ?? 0}/${item.jumlah_peserta ?? 1} seats used)`
-                                    : "Have a 10% IG Story referral code? Apply it to your seat before payment"}
+                                  Add referral code ({item.kode_referrals?.length ?? 0}/{item.maks_referral ?? Math.min(item.jumlah_peserta ?? 1, MAX_REFERRAL_CODES_PER_BOOKING)} applied)
                                 </label>
                                 <div className="referral-apply-row">
                                   <input
@@ -5123,16 +5107,6 @@ function App() {
                                     ? "Hide details"
                                     : "View details and payment"}
                               </button>
-                              {unpaid && item.peran === "penanggung jawab" && (
-                                <button
-                                  className="customer-cancel-button"
-                                  type="button"
-                                  disabled={registrationActionBusyNo !== null}
-                                  onClick={() => void cancelCustomerRegistration(item.no_pendaftaran)}
-                                >
-                                  {registrationActionBusyNo === item.no_pendaftaran ? "Please wait..." : "Cancel unpaid booking"}
-                                </button>
-                              )}
                             </div>
                             {selectedRegistrationNo === item.no_pendaftaran && registrationDetail && (
                               <div className="customer-registration-detail">
@@ -5178,6 +5152,18 @@ function App() {
                                           <span className="section-kicker">{course.kode_mk}</span>
                                           <h3>{course.nama_mk}</h3>
                                           <p><strong>Tutor:</strong> {course.tutor}</p>
+                                          {course.nama_tipe && (
+                                            <p>
+                                              <strong>Package &amp; students:</strong> {formatPackageTierName(course.nama_tipe)} ({course.jumlah_peserta ?? 1} {(course.jumlah_peserta ?? 1) === 1 ? "person" : "people"}
+                                              {course.peserta?.length ? ` · ${course.peserta.map((p) => p.nama).join(", ")}` : ""})
+                                            </p>
+                                          )}
+                                          {course.materi && course.materi.length > 0 && (
+                                            <p>
+                                              <strong>Selected materials:</strong>{" "}
+                                              {course.materi.map((m) => `Session ${m.sesi_ke}: ${m.sub_materi}`).join(" · ")}
+                                            </p>
+                                          )}
                                           <p><strong>Sessions:</strong> {course.jadwal.length
                                             ? course.jadwal.map((slot) =>
                                               `${new Date(`${slot.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })} ${slot.waktu_mulai.slice(0, 5)}–${slot.waktu_selesai.slice(0, 5)} (${formatStatus(slot.status)})`,
@@ -5295,59 +5281,6 @@ function App() {
                     </div>
                   )}
                 </section>
-              ) : workspace === "attendance" && !user.is_admin && !user.is_tutor ? (
-                <section className="catalog-section attendance-overview" aria-labelledby="customer-attendance-title">
-                  <div className="catalog-section-heading">
-                    <div>
-                      <span className="section-kicker">CLASS RECORD</span>
-                      <h2 id="customer-attendance-title">My attendance</h2>
-                    </div>
-                    <button
-                      className="button-secondary"
-                      type="button"
-                      disabled={attendanceLoading}
-                      onClick={() => setAttendanceRefreshVersion((version) => version + 1)}
-                    >
-                      {attendanceLoading ? "Refreshing..." : "Refresh"}
-                    </button>
-                  </div>
-                  {attendanceError ? (
-                    <p className="form-message error" role="alert">{attendanceError}</p>
-                  ) : attendanceLoading ? (
-                    <p className="catalog-state">Loading your attendance...</p>
-                  ) : attendanceSessions.length ? (
-                    <div className="attendance-session-list">
-                      {attendanceSessions.map((session) => {
-                        return (
-                          <article className="attendance-session-card" key={session.jadwal_id}>
-                            <div>
-                              <strong>{session.nama_mk || session.kode_mk || `Class #${session.no_pendaftaran}`}</strong>
-                              <span>
-                                {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "medium" })}
-                                {" · "}{session.waktu_mulai.slice(0, 5)}–{session.waktu_selesai.slice(0, 5)}
-                              </span>
-                              {session.tutor && <span>Tutor: {session.tutor}</span>}
-                              <div className="attendance-customer-participants">
-                                {session.peserta.map((participant) => (
-                                  <div className="attendance-customer-participant" key={participant.nim}>
-                                    <strong>{participant.nama}</strong>
-                                    <span className={`attendance-status attendance-status-${participant.status === "hadir" ? "hadir" : participant.status ? "alpa" : "pending"}`}>
-                                      {participant.status
-                                        ? ATTENDANCE_STATUS_LABELS[participant.status]
-                                        : "Not recorded"}
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          </article>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <p className="catalog-state">Your attendance records will appear here after your classes are scheduled.</p>
-                  )}
-                </section>
               ) : workspace === "reviews" && !user.is_admin && !user.is_tutor ? (
                 <section className="catalog-section customer-reviews" aria-labelledby="customer-reviews-title">
                   <div className="catalog-section-heading">
@@ -5406,118 +5339,6 @@ function App() {
                         </div>
                       )}
                     </>
-                  )}
-                </section>
-              ) : workspace === "attendance" && (user.is_admin || user.is_tutor) ? (
-                <section className="catalog-section attendance-management" aria-labelledby="attendance-title">
-                  <div className="catalog-section-heading">
-                    <div>
-                      <span className="section-kicker">{user.is_admin ? "ADMIN DESK · CLASS RECORDS" : "TUTOR DESK · CLASS RECORDS"}</span>
-                      <h2 id="attendance-title">{user.is_admin ? "Review and edit attendance" : "Record class attendance"}</h2>
-                    </div>
-                  </div>
-                  <div className="attendance-date-filters">
-                    <label>
-                      From
-                      <input
-                        type="date"
-                        value={attendanceStartDate}
-                        max={attendanceEndDate}
-                        onChange={(event) => setAttendanceStartDate(event.target.value)}
-                      />
-                    </label>
-                    <label>
-                      To
-                      <input
-                        type="date"
-                        value={attendanceEndDate}
-                        min={attendanceStartDate}
-                        onChange={(event) => setAttendanceEndDate(event.target.value)}
-                      />
-                    </label>
-                  </div>
-                  <p className="catalog-state">
-                    {user.is_admin
-                      ? "Review and update attendance for every confirmed class."
-                      : "Choose a status for each participant. You can update it later, including for past sessions."}
-                  </p>
-                  {attendanceActionNotice && <p className="form-message success" role="status">{attendanceActionNotice}</p>}
-                  {attendanceActionError && <p className="form-message error" role="alert">{attendanceActionError}</p>}
-                  {attendanceError ? (
-                    <p className="form-message error" role="alert">{attendanceError}</p>
-                  ) : attendanceLoading ? (
-                    <p className="catalog-state">Loading attendance records...</p>
-                  ) : attendanceSessions.length ? (
-                    <div className="attendance-session-list">
-                      {attendanceSessions.map((session) => (
-                        <article className="payment-proof-card attendance-management-card" key={session.jadwal_id}>
-                          <div className="payment-proof-card-top">
-                            <span className="payment-status-pill payment-status-diterima">
-                              {session.nama_mk || session.kode_mk || "Class"}
-                            </span>
-                            <span className="payment-proof-id">CLASS #{session.no_pendaftaran} · SESSION #{session.jadwal_id}</span>
-                          </div>
-                          <div className="attendance-session-heading">
-                            <strong>
-                              {new Date(`${session.tanggal}T00:00:00`).toLocaleDateString("en-US", { dateStyle: "full" })}
-                              {" · "}{session.waktu_mulai.slice(0, 5)}–{session.waktu_selesai.slice(0, 5)}
-                            </strong>
-                            {session.tutor && <span>Tutor: {session.tutor}</span>}
-                          </div>
-                          <div className="attendance-participant-list">
-                            {session.peserta.map((participant) => {
-                              const key = `${session.jadwal_id}:${participant.nim}`;
-                              const normalizedParticipantStatus: AttendanceStatus | "" =
-                                participant.status === "hadir"
-                                  ? "hadir"
-                                  : participant.status
-                                    ? "alpa"
-                                    : "";
-                              const status = attendanceEdits[key] ?? normalizedParticipantStatus;
-                              return (
-                                <div className="attendance-participant-row" key={participant.nim}>
-                                  <div className="attendance-participant-name">
-                                    <strong>{participant.nama}</strong>
-                                    <span>{participant.nim} · {participant.prodi}</span>
-                                  </div>
-                                  <div className="attendance-editor">
-                                    <select
-                                      aria-label={`Attendance status for ${participant.nama}`}
-                                      value={status}
-                                      onChange={(event) => {
-                                        setAttendanceEdits((current) => ({
-                                          ...current,
-                                          [key]: event.target.value as AttendanceStatus | "",
-                                        }));
-                                        setAttendanceActionError("");
-                                        setAttendanceActionNotice("");
-                                      }}
-                                    >
-                                      <option value="">Choose a status</option>
-                                      {ATTENDANCE_SELECT_OPTIONS.map((option) => (
-                                        <option value={option.value} key={option.value}>{option.label}</option>
-                                      ))}
-                                    </select>
-                                    <button
-                                      className="button-secondary"
-                                      type="button"
-                                      disabled={!status || status === normalizedParticipantStatus || attendanceActionBusy !== null}
-                                      onClick={() => void saveAttendance(session.jadwal_id, participant.nim)}
-                                    >
-                                      {attendanceActionBusy === key ? "Saving..." : "Save"}
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </article>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="catalog-state">
-                      No confirmed class sessions were found in this date range.
-                    </p>
                   )}
                 </section>
               ) : workspace === "reviews" && user.is_admin ? (
@@ -6370,6 +6191,54 @@ function App() {
                               {classDetailBusy === onlineClass.no_pendaftaran ? "Saving..." : "Save Zoom link"}
                             </button>
                           </form>
+                          {onlineClass.jadwal_slots && onlineClass.jadwal_slots.length > 0 && (
+                            <div className="admin-reschedule-box">
+                              <strong className="admin-reschedule-title">Reschedule class sessions</strong>
+                              {onlineClass.jadwal_slots.map((slot, idx) => (
+                                <form
+                                  key={slot.slot_id}
+                                  className="class-detail-form admin-reschedule-row"
+                                  onSubmit={(event) =>
+                                    void saveAdminClassSlot(
+                                      event,
+                                      slot.slot_id,
+                                      onlineClass.no_pendaftaran,
+                                      onlineClass.kode_mk,
+                                      onlineClass.nama_mk,
+                                    )
+                                  }
+                                >
+                                  <label>
+                                    Session {idx + 1} ({slot.waktu_mulai.slice(0, 5)}–{slot.waktu_selesai.slice(0, 5)} WIB)
+                                  </label>
+                                  <div className="admin-reschedule-inputs">
+                                    <input
+                                      type="date"
+                                      name="tanggal"
+                                      defaultValue={slot.tanggal}
+                                      required
+                                    />
+                                    <input
+                                      type="time"
+                                      name="jam_mulai"
+                                      defaultValue={slot.waktu_mulai.slice(0, 5)}
+                                      min="08:00"
+                                      max="20:00"
+                                      step={60}
+                                      required
+                                    />
+                                  </div>
+                                  <button
+                                    className="button-secondary"
+                                    type="submit"
+                                    disabled={classDetailBusy !== null}
+                                  >
+                                    {classDetailBusy === onlineClass.no_pendaftaran ? "Saving..." : "Update schedule"}
+                                  </button>
+                                </form>
+                              ))}
+                            </div>
+                          )}
                         </article>
                       ))}
                     </div>
@@ -6436,6 +6305,54 @@ function App() {
                               {classDetailBusy === offlineClass.no_pendaftaran ? "Saving..." : "Save location"}
                             </button>
                           </form>
+                          {offlineClass.jadwal_slots && offlineClass.jadwal_slots.length > 0 && (
+                            <div className="admin-reschedule-box">
+                              <strong className="admin-reschedule-title">Reschedule class sessions</strong>
+                              {offlineClass.jadwal_slots.map((slot, idx) => (
+                                <form
+                                  key={slot.slot_id}
+                                  className="class-detail-form admin-reschedule-row"
+                                  onSubmit={(event) =>
+                                    void saveAdminClassSlot(
+                                      event,
+                                      slot.slot_id,
+                                      offlineClass.no_pendaftaran,
+                                      offlineClass.kode_mk,
+                                      offlineClass.nama_mk,
+                                    )
+                                  }
+                                >
+                                  <label>
+                                    Session {idx + 1} ({slot.waktu_mulai.slice(0, 5)}–{slot.waktu_selesai.slice(0, 5)} WIB)
+                                  </label>
+                                  <div className="admin-reschedule-inputs">
+                                    <input
+                                      type="date"
+                                      name="tanggal"
+                                      defaultValue={slot.tanggal}
+                                      required
+                                    />
+                                    <input
+                                      type="time"
+                                      name="jam_mulai"
+                                      defaultValue={slot.waktu_mulai.slice(0, 5)}
+                                      min="08:00"
+                                      max="20:00"
+                                      step={60}
+                                      required
+                                    />
+                                  </div>
+                                  <button
+                                    className="button-secondary"
+                                    type="submit"
+                                    disabled={classDetailBusy !== null}
+                                  >
+                                    {classDetailBusy === offlineClass.no_pendaftaran ? "Saving..." : "Update schedule"}
+                                  </button>
+                                </form>
+                              ))}
+                            </div>
+                          )}
                         </article>
                       ))}
                     </div>

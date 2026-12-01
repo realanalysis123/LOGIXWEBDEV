@@ -15,7 +15,6 @@ export type Workspace =
   | "calendar"
   | "referral"
   | "availability"
-  | "attendance"
   | "reviews"
   | "tutor-profiles"
   | "account-profile";

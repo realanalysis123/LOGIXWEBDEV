@@ -90,7 +90,7 @@ def buat_ulasan(data: UlasanBaru, pengguna: dict = Depends(pengguna_saat_ini)):
         raise HTTPException(status_code=403, detail="Hanya pelanggan yang dapat mengirim ulasan")
     with pool.connection() as conn:
         pelanggan = conn.execute(
-            "SELECT nim FROM pelanggan WHERE nim = %s FOR UPDATE",
+            "SELECT nim FROM anggota WHERE nim = %s AND is_pelanggan FOR UPDATE",
             (pengguna["nim"],),
         ).fetchone()
         if not pelanggan:

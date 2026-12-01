@@ -54,11 +54,10 @@ def daftar(data: PendaftaranAkun):
                 raise HTTPException(status_code=409, detail="NIM atau email sudah terdaftar")
 
             conn.execute(
-                """INSERT INTO anggota (nim, nama, prodi, no_hp, email, password_hash, is_admin)
-                   VALUES (%s, %s, %s, %s, %s, %s, false)""",
+                """INSERT INTO anggota (nim, nama, prodi, no_hp, email, password_hash, is_pelanggan)
+                   VALUES (%s, %s, %s, %s, %s, %s, true)""",
                 (nim, nama, prodi, no_hp, email, buat_hash(data.password)),
             )
-            conn.execute("INSERT INTO pelanggan (nim) VALUES (%s)", (nim,))
     except psycopg.errors.UniqueViolation:
         raise HTTPException(status_code=409, detail="NIM atau email sudah terdaftar")
 
@@ -108,7 +107,7 @@ def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_in
     try:
         with pool.connection() as conn:
             akun_lama = conn.execute(
-                "SELECT nim, email, password_hash, is_admin FROM anggota WHERE nim = %s FOR UPDATE",
+                "SELECT nim, email, password_hash, is_pelanggan FROM anggota WHERE nim = %s FOR UPDATE",
                 (nim_lama,),
             ).fetchone()
             if not akun_lama:
@@ -129,8 +128,8 @@ def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_in
                 if nim_dipakai:
                     raise HTTPException(status_code=409, detail="NIM sudah digunakan akun lain")
 
-                pelanggan_lama = conn.execute(
-                    "SELECT alamat FROM pelanggan WHERE nim = %s",
+                admin_lama = conn.execute(
+                    "SELECT 1 FROM admin WHERE nim = %s",
                     (nim_lama,),
                 ).fetchone()
                 tutor_lama = conn.execute(
@@ -144,7 +143,7 @@ def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_in
                     (temp_email, nim_lama),
                 )
                 conn.execute(
-                    """INSERT INTO anggota (nim, nama, prodi, no_hp, email, password_hash, is_admin)
+                    """INSERT INTO anggota (nim, nama, prodi, no_hp, email, password_hash, is_pelanggan)
                        VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                     (
                         nim_baru,
@@ -153,14 +152,11 @@ def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_in
                         no_hp,
                         email,
                         akun_lama["password_hash"],
-                        akun_lama["is_admin"],
+                        akun_lama["is_pelanggan"],
                     ),
                 )
-                if pelanggan_lama is not None:
-                    conn.execute(
-                        "INSERT INTO pelanggan (nim, alamat) VALUES (%s, %s)",
-                        (nim_baru, pelanggan_lama["alamat"]),
-                    )
+                if admin_lama is not None:
+                    conn.execute("INSERT INTO admin (nim) VALUES (%s)", (nim_baru,))
                 if tutor_lama is not None:
                     conn.execute(
                         """INSERT INTO tutor (nim, aktif, foto_path, deskripsi_singkat, updated_at)
@@ -176,18 +172,13 @@ def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_in
                     for sql in (
                         "UPDATE tutor_matkul SET tutor_nim = %s WHERE tutor_nim = %s",
                         "UPDATE tutor_pencapaian SET tutor_nim = %s WHERE tutor_nim = %s",
-                        "UPDATE pola_jadwal_tutor SET tutor_nim = %s WHERE tutor_nim = %s",
-                        "UPDATE tutor_libur_rentang SET tutor_nim = %s WHERE tutor_nim = %s",
                         "UPDATE ketersediaan_tutor SET tutor_nim = %s WHERE tutor_nim = %s",
-                        "UPDATE pendaftaran SET tutor_nim = %s WHERE tutor_nim = %s",
                         "UPDATE pendaftaran_matkul_paket SET tutor_nim = %s WHERE tutor_nim = %s",
                     ):
                         conn.execute(sql, (nim_baru, nim_lama))
 
                 for sql in (
                     "UPDATE pendaftaran SET nim = %s WHERE nim = %s",
-                    "UPDATE peserta_pendaftaran SET nim = %s WHERE nim = %s",
-                    "UPDATE absensi SET nim = %s WHERE nim = %s",
                     "UPDATE ulasan SET nim = %s WHERE nim = %s",
                     "UPDATE ulasan SET diperiksa_oleh = %s WHERE diperiksa_oleh = %s",
                     "UPDATE kode_reset_password SET nim = %s WHERE nim = %s",
@@ -206,10 +197,10 @@ def ubah_profil_saya(data: UbahProfil, pengguna: dict = Depends(pengguna_saat_in
                 except psycopg.Error:
                     conn.execute("ROLLBACK TO SAVEPOINT sp_referral_nim")
 
+                if admin_lama is not None:
+                    conn.execute("DELETE FROM admin WHERE nim = %s", (nim_lama,))
                 if tutor_lama is not None:
                     conn.execute("DELETE FROM tutor WHERE nim = %s", (nim_lama,))
-                if pelanggan_lama is not None:
-                    conn.execute("DELETE FROM pelanggan WHERE nim = %s", (nim_lama,))
                 conn.execute("DELETE FROM anggota WHERE nim = %s", (nim_lama,))
             else:
                 conn.execute(

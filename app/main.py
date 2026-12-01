@@ -17,10 +17,8 @@ from app.routers.bukti import router as router_bukti
 from app.routers.admin_bayar import router as router_admin_bayar
 from app.routers.admin_kalender import router as router_admin_kalender
 from app.routers.modul import router as router_modul
-from app.routers.absensi import router as router_absensi
 from app.routers.ulasan import router as router_ulasan
 from app.routers.referral import router as router_referral
-from app.paket import jumlah_materi_paket
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     if not supabase_aktif():
@@ -78,7 +76,6 @@ app.include_router(router_bukti)
 app.include_router(router_admin_bayar)
 app.include_router(router_admin_kalender)
 app.include_router(router_modul)
-app.include_router(router_absensi)
 app.include_router(router_ulasan)
 app.include_router(router_tutor_profil)
 app.include_router(router_admin_tutor_profil)
@@ -113,7 +110,7 @@ def daftar_paket():
         "paket_sesi": [
             {
                 **item,
-                "jumlah_materi": jumlah_materi_paket(item["mode"], item["jumlah_sesi"]),
+                "jumlah_materi": item["maks_materi"],
             }
             for item in sesi
         ],

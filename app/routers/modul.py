@@ -51,10 +51,7 @@ def modul_saya(pengguna: dict = Depends(pengguna_saat_ini)):
                    JOIN pendaftaran_matkul_paket pmp ON pmp.no_pendaftaran = p.no_pendaftaran
                    WHERE p.status IN ('lunas', 'selesai')
                      AND pmp.kode_mk = m.kode_mk
-                     AND (p.nim = %(nim)s OR EXISTS (
-                         SELECT 1 FROM peserta_pendaftaran pp
-                         WHERE pp.no_pendaftaran = p.no_pendaftaran AND pp.nim = %(nim)s
-                     ))
+                     AND p.nim = %(nim)s
                      AND (
                          NOT EXISTS (
                              SELECT 1 FROM pendaftaran_modul_per_matkul selected
@@ -96,10 +93,7 @@ def unduh_modul(modul_id: str, pengguna: dict = Depends(pengguna_saat_ini)):
                              JOIN pendaftaran_matkul_paket pmp ON pmp.no_pendaftaran = p.no_pendaftaran
                              WHERE p.status IN ('lunas', 'selesai')
                                AND pmp.kode_mk = m.kode_mk
-                               AND (p.nim = %(nim)s OR EXISTS (
-                                   SELECT 1 FROM peserta_pendaftaran pp
-                                   WHERE pp.no_pendaftaran = p.no_pendaftaran AND pp.nim = %(nim)s
-                               ))
+                               AND p.nim = %(nim)s
                                AND (
                                    NOT EXISTS (
                                        SELECT 1 FROM pendaftaran_modul_per_matkul selected

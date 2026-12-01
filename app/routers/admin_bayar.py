@@ -1,3 +1,4 @@
+from datetime import date, datetime, time, timedelta
 from typing import Literal
 
 import psycopg
@@ -56,6 +57,51 @@ class RuanganKelas(BaseModel):
     kode_mk: str | None = None
 
 
+class UbahJadwalSesi(BaseModel):
+    tanggal: date
+    jam_mulai: time
+
+
+def _ambil_slot_jadwal_kelas(conn, no_pendaftaran: int, kode_mk: str) -> list[dict]:
+    rows = conn.execute(
+        """SELECT slot_id, tanggal,
+                  to_char(waktu_mulai, 'HH24:MI') AS waktu_mulai,
+                  to_char(waktu_selesai, 'HH24:MI') AS waktu_selesai
+           FROM ketersediaan_tutor
+           WHERE no_pendaftaran = %s
+             AND kode_mk = %s
+             AND status IN ('ditahan', 'terpakai')
+           ORDER BY tanggal, waktu_mulai, slot_id""",
+        (no_pendaftaran, kode_mk),
+    ).fetchall()
+    return [
+        {
+            "slot_id": row["slot_id"],
+            "tanggal": str(row["tanggal"]),
+            "waktu_mulai": row["waktu_mulai"],
+            "waktu_selesai": row["waktu_selesai"],
+        }
+        for row in rows
+    ]
+
+
+def _ringkasan_jadwal_kelas(conn, no_pendaftaran: int, kode_mk: str) -> str | None:
+    row = conn.execute(
+        """SELECT string_agg(
+                      to_char(k.tanggal, 'DD-MM-YYYY') || ' ' ||
+                      to_char(k.waktu_mulai, 'HH24:MI') || '-' ||
+                      to_char(k.waktu_selesai, 'HH24:MI') || ' WIB',
+                      E'\\n' ORDER BY k.tanggal, k.waktu_mulai, k.slot_id
+                  ) AS ringkasan
+           FROM ketersediaan_tutor k
+           WHERE k.no_pendaftaran = %s
+             AND k.kode_mk = %s
+             AND k.status IN ('ditahan', 'terpakai')""",
+        (no_pendaftaran, kode_mk),
+    ).fetchone()
+    return row["ringkasan"] if row else None
+
+
 class LinkKelasOnline(BaseModel):
     link_meeting: AnyHttpUrl
     kode_mk: str | None = None
@@ -79,44 +125,7 @@ class LinkKelasOnline(BaseModel):
 @router.get("/kelas/online")
 def daftar_kelas_online():
     with pool.connection() as conn:
-        legacy_rows = conn.execute(
-            """SELECT p.no_pendaftaran, p.status, pj.nama AS penanggung_jawab,
-                      tutor.nama AS tutor, ko.link_meeting, jadwal.ringkasan AS jadwal
-               FROM pendaftaran p
-               JOIN kelas_bimbel cb ON cb.no_pendaftaran = p.no_pendaftaran
-               JOIN kelas_online ko ON ko.kelas_id = cb.kelas_id
-               JOIN anggota pj ON pj.nim = p.nim
-               LEFT JOIN LATERAL (
-                   SELECT string_agg(DISTINCT a.nama, ', ' ORDER BY a.nama) AS nama
-                   FROM (
-                       SELECT pmp.tutor_nim
-                       FROM pendaftaran_matkul_paket pmp
-                       WHERE pmp.no_pendaftaran = p.no_pendaftaran
-                       UNION
-                       SELECT p.tutor_nim
-                   ) assigned
-                   JOIN anggota a ON a.nim = assigned.tutor_nim
-               ) tutor ON true
-               LEFT JOIN LATERAL (
-                   SELECT string_agg(
-                              COALESCE(mk.nama_mk || ': ', '') ||
-                              to_char(k.tanggal, 'DD-MM-YYYY') || ' ' ||
-                              to_char(k.waktu_mulai, 'HH24:MI') || '-' ||
-                              to_char(k.waktu_selesai, 'HH24:MI') || ' WIB',
-                              E'\n' ORDER BY k.tanggal, k.waktu_mulai
-                          ) AS ringkasan
-                   FROM ketersediaan_tutor k
-                   LEFT JOIN mata_kuliah mk ON mk.kode_mk = k.kode_mk
-                   WHERE k.no_pendaftaran = p.no_pendaftaran AND k.status = 'terpakai'
-               ) jadwal ON true
-               WHERE cb.jenis = 'online' AND p.status IN ('lunas', 'selesai')
-                 AND NOT EXISTS (
-                     SELECT 1 FROM pendaftaran_matkul_paket pmp
-                     WHERE pmp.no_pendaftaran = p.no_pendaftaran
-                 )
-               ORDER BY p.no_pendaftaran DESC"""
-        ).fetchall()
-        per_course_rows = conn.execute(
+        rows = conn.execute(
             """SELECT p.no_pendaftaran, p.status, pj.nama AS penanggung_jawab,
                       a.nama AS tutor, pmp.link_meeting, mk.nama_mk, pmp.kode_mk,
                       jadwal.ringkasan AS jadwal
@@ -130,17 +139,19 @@ def daftar_kelas_online():
                               to_char(k.tanggal, 'DD-MM-YYYY') || ' ' ||
                               to_char(k.waktu_mulai, 'HH24:MI') || '-' ||
                               to_char(k.waktu_selesai, 'HH24:MI') || ' WIB',
-                              E'\\n' ORDER BY k.tanggal, k.waktu_mulai
+                              E'\\n' ORDER BY k.tanggal, k.waktu_mulai, k.slot_id
                           ) AS ringkasan
                    FROM ketersediaan_tutor k
                    WHERE k.no_pendaftaran = p.no_pendaftaran
-                     AND k.kode_mk = pmp.kode_mk AND k.status = 'terpakai'
+                     AND k.kode_mk = pmp.kode_mk AND k.status IN ('ditahan', 'terpakai')
                ) jadwal ON true
                WHERE pmp.jenis_kelas = 'online'
                  AND p.status IN ('lunas', 'selesai')
                ORDER BY p.no_pendaftaran DESC, mk.nama_mk"""
         ).fetchall()
-    return [*per_course_rows, *legacy_rows]
+        for row in rows:
+            row["jadwal_slots"] = _ambil_slot_jadwal_kelas(conn, row["no_pendaftaran"], row["kode_mk"])
+        return rows
 
 
 @router.patch("/kelas/online/{no}/link-meeting")
@@ -165,70 +176,29 @@ def simpan_link_meeting(no: int, data: LinkKelasOnline):
                 "kode_mk": updated["kode_mk"],
                 "link_meeting": str(data.link_meeting),
             }
-        kelas = conn.execute(
-            """SELECT cb.kelas_id
-               FROM pendaftaran p
-               JOIN kelas_bimbel cb ON cb.no_pendaftaran = p.no_pendaftaran
-               WHERE p.no_pendaftaran = %s
-                 AND p.status IN ('lunas', 'selesai') AND cb.jenis = 'online'""",
-            (no,),
-        ).fetchone()
-        if not kelas:
-            raise HTTPException(status_code=404, detail="Kelas online tidak ditemukan")
         updated = conn.execute(
-            """UPDATE kelas_online SET link_meeting = %s
-               WHERE kelas_id = %s RETURNING kelas_id""",
-            (str(data.link_meeting), kelas["kelas_id"]),
+            """UPDATE pendaftaran_matkul_paket pmp
+               SET link_meeting = %s
+               FROM pendaftaran p
+               WHERE pmp.no_pendaftaran = p.no_pendaftaran
+                 AND pmp.no_pendaftaran = %s
+                 AND pmp.jenis_kelas = 'online'
+                 AND p.status IN ('lunas', 'selesai')
+               RETURNING pmp.kode_mk""",
+            (str(data.link_meeting), no),
         ).fetchone()
         if not updated:
-            raise HTTPException(status_code=409, detail="Data kelas online belum tersedia")
+            raise HTTPException(status_code=404, detail="Kelas online tidak ditemukan")
     return {"no_pendaftaran": no, "link_meeting": str(data.link_meeting)}
 
 
 @router.get("/kelas/offline")
 def daftar_kelas_offline():
     with pool.connection() as conn:
-        legacy_rows = conn.execute(
-            """SELECT p.no_pendaftaran, p.status, pj.nama AS penanggung_jawab,
-                      tutor.nama AS tutor, ko.ruangan, jadwal.ringkasan AS jadwal
-               FROM pendaftaran p
-               JOIN kelas_bimbel cb ON cb.no_pendaftaran = p.no_pendaftaran
-               JOIN kelas_offline ko ON ko.kelas_id = cb.kelas_id
-               JOIN anggota pj ON pj.nim = p.nim
-               LEFT JOIN LATERAL (
-                   SELECT string_agg(DISTINCT a.nama, ', ' ORDER BY a.nama) AS nama
-                   FROM (
-                       SELECT pmp.tutor_nim
-                       FROM pendaftaran_matkul_paket pmp
-                       WHERE pmp.no_pendaftaran = p.no_pendaftaran
-                       UNION
-                       SELECT p.tutor_nim
-                   ) assigned
-                   JOIN anggota a ON a.nim = assigned.tutor_nim
-               ) tutor ON true
-               LEFT JOIN LATERAL (
-                   SELECT string_agg(
-                              COALESCE(mk.nama_mk || ': ', '') ||
-                              to_char(k.tanggal, 'DD-MM-YYYY') || ' ' ||
-                              to_char(k.waktu_mulai, 'HH24:MI') || '-' ||
-                              to_char(k.waktu_selesai, 'HH24:MI') || ' WIB',
-                              E'\n' ORDER BY k.tanggal, k.waktu_mulai
-                          ) AS ringkasan
-                   FROM ketersediaan_tutor k
-                   LEFT JOIN mata_kuliah mk ON mk.kode_mk = k.kode_mk
-                   WHERE k.no_pendaftaran = p.no_pendaftaran AND k.status = 'terpakai'
-               ) jadwal ON true
-               WHERE cb.jenis = 'offline' AND p.status IN ('lunas', 'selesai')
-                 AND NOT EXISTS (
-                     SELECT 1 FROM pendaftaran_matkul_paket pmp
-                     WHERE pmp.no_pendaftaran = p.no_pendaftaran
-                 )
-               ORDER BY p.no_pendaftaran DESC"""
-        ).fetchall()
-        per_course_rows = conn.execute(
+        rows = conn.execute(
             """SELECT p.no_pendaftaran, p.status, pj.nama AS penanggung_jawab,
                       a.nama AS tutor,
-                      COALESCE(pmp.ruangan, pmp.lokasi_offline) AS ruangan,
+                      pmp.lokasi_offline AS ruangan,
                       mk.nama_mk, pmp.kode_mk, jadwal.ringkasan AS jadwal
                FROM pendaftaran_matkul_paket pmp
                JOIN pendaftaran p ON p.no_pendaftaran = pmp.no_pendaftaran
@@ -240,17 +210,129 @@ def daftar_kelas_offline():
                               to_char(k.tanggal, 'DD-MM-YYYY') || ' ' ||
                               to_char(k.waktu_mulai, 'HH24:MI') || '-' ||
                               to_char(k.waktu_selesai, 'HH24:MI') || ' WIB',
-                              E'\\n' ORDER BY k.tanggal, k.waktu_mulai
+                              E'\\n' ORDER BY k.tanggal, k.waktu_mulai, k.slot_id
                           ) AS ringkasan
                    FROM ketersediaan_tutor k
                    WHERE k.no_pendaftaran = p.no_pendaftaran
-                     AND k.kode_mk = pmp.kode_mk AND k.status = 'terpakai'
+                     AND k.kode_mk = pmp.kode_mk AND k.status IN ('ditahan', 'terpakai')
                ) jadwal ON true
                WHERE pmp.jenis_kelas = 'offline'
                  AND p.status IN ('lunas', 'selesai')
                ORDER BY p.no_pendaftaran DESC, mk.nama_mk"""
         ).fetchall()
-    return [*per_course_rows, *legacy_rows]
+        for row in rows:
+            row["jadwal_slots"] = _ambil_slot_jadwal_kelas(conn, row["no_pendaftaran"], row["kode_mk"])
+        return rows
+
+
+@router.patch("/jadwal/{slot_id}")
+def ubah_jadwal_sesi_admin(slot_id: int, data: UbahJadwalSesi):
+    jam_mulai = data.jam_mulai.replace(second=0, microsecond=0)
+    if jam_mulai < time(8, 0) or jam_mulai > time(20, 0):
+        raise HTTPException(
+            status_code=400,
+            detail="Jam mulai sesi harus antara pukul 08:00 dan 20:00 WIB",
+        )
+    jam_selesai = (datetime.combine(data.tanggal, jam_mulai) + timedelta(hours=2)).time()
+
+    with pool.connection() as conn:
+        slot = conn.execute(
+            """SELECT slot_id, tutor_nim, tanggal, waktu_mulai, waktu_selesai,
+                      status, no_pendaftaran, kode_mk
+               FROM ketersediaan_tutor
+               WHERE slot_id = %s AND status IN ('ditahan', 'terpakai')
+               FOR UPDATE""",
+            (slot_id,),
+        ).fetchone()
+        if not slot or slot["no_pendaftaran"] is None:
+            raise HTTPException(status_code=404, detail="Slot jadwal kelas tidak ditemukan")
+
+        bentrok_tutor = conn.execute(
+            """SELECT status, waktu_mulai, waktu_selesai
+               FROM ketersediaan_tutor
+               WHERE tutor_nim = %s
+                 AND tanggal = %s
+                 AND slot_id <> %s
+                 AND status IN ('libur', 'ditahan', 'terpakai')
+                 AND waktu_mulai < %s
+                 AND waktu_selesai > %s
+               LIMIT 1""",
+            (slot["tutor_nim"], data.tanggal, slot_id, jam_selesai, jam_mulai),
+        ).fetchone()
+        if bentrok_tutor:
+            ket = "waktu libur tutor" if bentrok_tutor["status"] == "libur" else "jadwal kelas lain"
+            raise HTTPException(
+                status_code=400,
+                detail=f"Jadwal {data.tanggal} pukul {jam_mulai.strftime('%H:%M')} berbenturan dengan {ket}",
+            )
+
+        bentrok_pendaftaran = conn.execute(
+            """SELECT kode_mk
+               FROM ketersediaan_tutor
+               WHERE no_pendaftaran = %s
+                 AND tanggal = %s
+                 AND slot_id <> %s
+                 AND status IN ('ditahan', 'terpakai')
+                 AND waktu_mulai < %s
+                 AND waktu_selesai > %s
+               LIMIT 1""",
+            (slot["no_pendaftaran"], data.tanggal, slot_id, jam_selesai, jam_mulai),
+        ).fetchone()
+        if bentrok_pendaftaran:
+            raise HTTPException(
+                status_code=400,
+                detail="Jadwal berbenturan dengan sesi lain pada pendaftaran yang sama",
+            )
+
+        jumlah_sesi_hari = conn.execute(
+            """SELECT COUNT(*) AS n
+               FROM ketersediaan_tutor
+               WHERE tutor_nim = %s
+                 AND tanggal = %s
+                 AND slot_id <> %s
+                 AND status IN ('ditahan', 'terpakai')""",
+            (slot["tutor_nim"], data.tanggal, slot_id),
+        ).fetchone()["n"]
+        if jumlah_sesi_hari >= 2:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Tutor sudah memiliki 2 sesi kelas pada tanggal {data.tanggal}",
+            )
+
+        try:
+            conn.execute(
+                """UPDATE ketersediaan_tutor
+                   SET tanggal = %s,
+                       waktu_mulai = %s,
+                       waktu_selesai = %s
+                   WHERE slot_id = %s""",
+                (data.tanggal, jam_mulai, jam_selesai, slot_id),
+            )
+        except psycopg.errors.RaiseException as e:
+            raise HTTPException(status_code=400, detail=e.diag.message_primary)
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(
+                status_code=400,
+                detail="Slot pada tanggal dan jam mulai tersebut sudah terisi",
+            )
+
+        no_pendaftaran = int(slot["no_pendaftaran"])
+        kode_mk = slot["kode_mk"]
+        conn.execute("SELECT antrikan_email_tutor(%s)", (no_pendaftaran,))
+        ringkasan = _ringkasan_jadwal_kelas(conn, no_pendaftaran, kode_mk)
+        slots_terbaru = _ambil_slot_jadwal_kelas(conn, no_pendaftaran, kode_mk)
+
+    return {
+        "slot_id": slot_id,
+        "no_pendaftaran": no_pendaftaran,
+        "kode_mk": kode_mk,
+        "tanggal": str(data.tanggal),
+        "waktu_mulai": jam_mulai.strftime("%H:%M"),
+        "waktu_selesai": jam_selesai.strftime("%H:%M"),
+        "jadwal": ringkasan,
+        "jadwal_slots": slots_terbaru,
+        "email_diantrikan": True,
+    }
 
 
 @router.patch("/kelas/offline/{no}/ruangan")
@@ -262,7 +344,7 @@ def simpan_ruangan_kelas(no: int, data: RuanganKelas):
         if data.kode_mk:
             updated = conn.execute(
                 """UPDATE pendaftaran_matkul_paket pmp
-                   SET ruangan = %s
+                   SET lokasi_offline = %s
                    FROM pendaftaran p
                    WHERE pmp.no_pendaftaran = p.no_pendaftaran
                      AND pmp.no_pendaftaran = %s AND pmp.kode_mk = %s
@@ -278,23 +360,19 @@ def simpan_ruangan_kelas(no: int, data: RuanganKelas):
                 "kode_mk": updated["kode_mk"],
                 "ruangan": ruangan,
             }
-        kelas = conn.execute(
-            """SELECT cb.kelas_id
-               FROM pendaftaran p
-               JOIN kelas_bimbel cb ON cb.no_pendaftaran = p.no_pendaftaran
-               WHERE p.no_pendaftaran = %s
-                 AND p.status IN ('lunas', 'selesai') AND cb.jenis = 'offline'""",
-            (no,),
-        ).fetchone()
-        if not kelas:
-            raise HTTPException(status_code=404, detail="Kelas offline tidak ditemukan")
         updated = conn.execute(
-            """UPDATE kelas_offline SET ruangan = %s
-               WHERE kelas_id = %s RETURNING kelas_id""",
-            (ruangan, kelas["kelas_id"]),
+            """UPDATE pendaftaran_matkul_paket pmp
+               SET lokasi_offline = %s
+               FROM pendaftaran p
+               WHERE pmp.no_pendaftaran = p.no_pendaftaran
+                 AND pmp.no_pendaftaran = %s
+                 AND pmp.jenis_kelas = 'offline'
+                 AND p.status IN ('lunas', 'selesai')
+               RETURNING pmp.kode_mk""",
+            (ruangan, no),
         ).fetchone()
         if not updated:
-            raise HTTPException(status_code=409, detail="Data kelas offline belum tersedia")
+            raise HTTPException(status_code=404, detail="Kelas offline tidak ditemukan")
     return {"no_pendaftaran": no, "ruangan": ruangan}
 
 
@@ -330,7 +408,7 @@ def terima_bukti(bukti_id: int, data: Terima = Terima(), admin: dict = Depends(w
             (admin["nim"], no),
         )
         jadwal = conn.execute(
-            "SELECT count(*) AS n FROM jadwal WHERE kelas_id = %s", (kelas_id,)
+            "SELECT count(*) AS n FROM ketersediaan_tutor WHERE no_pendaftaran = %s AND status = 'terpakai'", (no,)
         ).fetchone()["n"]
         email = conn.execute(
             "SELECT count(*) AS n FROM notifikasi_email WHERE no_pendaftaran = %s", (no,)

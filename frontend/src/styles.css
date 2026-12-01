@@ -14208,6 +14208,88 @@ body {
   content: none !important;
 }
 
+.page-shell-dashboard .payment-proof-card {
+  grid-template-columns: minmax(0, 1fr);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.page-shell-dashboard .payment-proof-card > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.page-shell-dashboard .payment-proof-card-top {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.page-shell-dashboard .payment-proof-meta {
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.3fr);
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.page-shell-dashboard .payment-proof-meta strong {
+  max-width: 100%;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}
+
+.page-shell-dashboard .class-detail-form {
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: stretch;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.page-shell-dashboard .class-detail-form input,
+.page-shell-dashboard .class-detail-form select {
+  width: 100% !important;
+  max-width: 100% !important;
+  min-width: 0 !important;
+  box-sizing: border-box;
+}
+
+.page-shell-dashboard .class-detail-form > button {
+  justify-self: start;
+}
+
+.page-shell-dashboard .admin-reschedule-box {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 6px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(10, 16, 72, 0.12);
+  width: 100%;
+  min-width: 0;
+}
+
+.page-shell-dashboard .admin-reschedule-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #0A1048;
+}
+
+.page-shell-dashboard .admin-reschedule-row {
+  margin-top: 0;
+  gap: 8px;
+}
+
+.page-shell-dashboard .admin-reschedule-inputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.95fr);
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+
+
 
 
 

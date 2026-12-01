@@ -10,6 +10,8 @@ DURASI_SESI = timedelta(hours=2)
 MULAI_PERTAMA = 8 * 60
 MULAI_TERAKHIR = 20 * 60
 LANGKAH_MULAI = 1
+POLA_OPERASIONAL_DEFAULT: list[tuple[time, time]] = [(time(8, 0), time(22, 0))]
+TOTAL_SLOT_HARIAN = 7
 
 
 def pastikan_tutor_aktif(conn, nim: str) -> None:
@@ -20,12 +22,14 @@ def pastikan_tutor_aktif(conn, nim: str) -> None:
 
 def slot_mulai_tersedia(
     tanggal: date,
-    pola: list[tuple[time, time]],
+    pola: list[tuple[time, time]] | None,
     terhalang: list[tuple[time, time]],
     ditutup: bool = False,
 ) -> list[tuple[time, time]]:
     if ditutup:
         return []
+    if not pola:
+        pola = POLA_OPERASIONAL_DEFAULT
 
     tersedia = []
     for menit_mulai in range(MULAI_PERTAMA, MULAI_TERAKHIR + 1, LANGKAH_MULAI):
@@ -74,12 +78,6 @@ def _rentang_jam_mulai(slots: list[tuple[time, time]]) -> list[dict[str, time]]:
 
 def _ambil_ketersediaan(conn, nim: str, awal: date, akhir: date):
     conn.execute("SELECT lepas_kedaluwarsa()")
-    pola = conn.execute(
-        """SELECT hari_ke, waktu_mulai, waktu_selesai
-           FROM pola_jadwal_tutor WHERE tutor_nim = %s
-           ORDER BY hari_ke, waktu_mulai""",
-        (nim,),
-    ).fetchall()
     terhalang = conn.execute(
         """SELECT tanggal, waktu_mulai, waktu_selesai, status
            FROM ketersediaan_tutor
@@ -88,22 +86,13 @@ def _ambil_ketersediaan(conn, nim: str, awal: date, akhir: date):
            ORDER BY tanggal, waktu_mulai""",
         (nim, awal, akhir),
     ).fetchall()
-    blokir_tutor = conn.execute(
-        """SELECT tanggal, waktu_mulai, waktu_selesai
-           FROM tutor_libur_rentang
-           WHERE tutor_nim = %s AND tanggal BETWEEN %s AND %s
-           ORDER BY tanggal, waktu_mulai""",
-        (nim, awal, akhir),
-    ).fetchall()
     hari_libur = conn.execute(
         "SELECT tanggal FROM hari_libur WHERE tanggal BETWEEN %s AND %s",
         (awal, akhir),
     ).fetchall()
-    pola_harian: dict[int, list[tuple[time, time]]] = {}
-    for row in pola:
-        pola_harian.setdefault(row["hari_ke"], []).append(
-            (row["waktu_mulai"], row["waktu_selesai"])
-        )
+    pola_harian: dict[int, list[tuple[time, time]]] = {
+        hari_ke: list(POLA_OPERASIONAL_DEFAULT) for hari_ke in range(1, 8)
+    }
     terhalang_harian: dict[date, list[tuple[time, time]]] = {}
     terbooking_harian: dict[date, list[dict[str, time | str]]] = {}
     libur_harian: dict[date, list[dict[str, time | str]]] = {}
@@ -129,17 +118,6 @@ def _ambil_ketersediaan(conn, nim: str, awal: date, akhir: date):
                     "status": "libur",
                 }
             )
-    for row in blokir_tutor:
-        terhalang_harian.setdefault(row["tanggal"], []).append(
-            (row["waktu_mulai"], row["waktu_selesai"])
-        )
-        libur_harian.setdefault(row["tanggal"], []).append(
-            {
-                "awal": row["waktu_mulai"],
-                "akhir": row["waktu_selesai"],
-                "status": "libur",
-            }
-        )
     tanggal_ditutup = {row["tanggal"] for row in hari_libur}
     return (
         pola_harian,
@@ -183,7 +161,7 @@ def kalender_tanggal(nim: str, awal: date | None = None, akhir: date | None = No
         )
         hasil.append({
             "tanggal": tanggal,
-            "total_slot": len(intervals),
+            "total_slot": TOTAL_SLOT_HARIAN,
             "slot_bebas": len(slots),
             "warna": "hijau" if slots else "merah",
             "hari_ditutup_admin": tanggal in ditutup,
